@@ -261,8 +261,11 @@ class BalancingLearner(BaseLearner):
             return [], []
 
         if not tell_pending:
-            with restore(*self.learners):
-                return self._ask_and_tell(n)
+            try:
+                with restore(*self.learners):
+                    return self._ask_and_tell(n)
+            finally:
+                self._clear_caches()
         else:
             return self._ask_and_tell(n)
 
@@ -277,7 +280,13 @@ class BalancingLearner(BaseLearner):
         index, x_ = x
         self._ask_cache.pop(index, None)
         self._loss.pop(index, None)
+        self._pending_loss.pop(index, None)
         self.learners[index].tell_pending(x_)
+
+    def _clear_caches(self) -> None:
+        self._ask_cache.clear()
+        self._loss.clear()
+        self._pending_loss.clear()
 
     def _losses(self, real: bool = True) -> list[float]:
         losses = []
@@ -379,6 +388,7 @@ class BalancingLearner(BaseLearner):
         """Remove uncomputed data from the learners."""
         for learner in self.learners:
             learner.remove_unfinished()
+        self._clear_caches()
 
     @classmethod
     def from_product(

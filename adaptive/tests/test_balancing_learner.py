@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from adaptive.learner import BalancingLearner, Learner1D, Learner2D
+from adaptive.learner import AverageLearner, BalancingLearner, Learner1D, Learner2D
 from adaptive.runner import simple
 
 strategies = ["loss", "loss_improvements", "npoints", "cycle"]
@@ -12,7 +12,7 @@ def test_balancing_learner_loss_cache():
     learner = Learner1D(lambda x: x, bounds=(-1, 1))
     learner.tell(-1, -1)
     learner.tell(1, 1)
-    learner.tell_pending(0)
+    learner.tell_pending(0.5)
 
     real_loss = learner.loss(real=True)
     pending_loss = learner.loss(real=False)
@@ -26,6 +26,9 @@ def test_balancing_learner_loss_cache():
     bl = BalancingLearner([learner])
     assert bl.loss(real=False) == pending_loss
     assert bl.loss(real=True) == real_loss
+
+    bl.tell_pending((0, 0))
+    assert bl.loss(real=False) == learner.loss(real=False) < pending_loss
 
 
 @pytest.mark.parametrize("strategy", strategies)
@@ -61,6 +64,43 @@ def test_ask_without_pending_restores_learner2d_state():
 
     assert list(learner._stack.items()) == initial_stack
     assert learner.data == initial_data
+
+
+@pytest.mark.parametrize("strategy", ["loss_improvements", "loss", "npoints"])
+def test_repeated_ask_without_pending(strategy) -> None:
+    learner = BalancingLearner(
+        [Learner1D(lambda x: x, bounds=(-1, 1)) for _ in range(2)], strategy=strategy
+    )
+    for child in learner.learners:
+        child.tell_many([-1, 1], [-1, 1])
+    learner.tell((1, 0.5), 0.5)
+    loss = learner.loss(real=False)
+
+    batch = learner.ask(2, tell_pending=False)
+    assert not learner.pending_points
+    assert learner.loss(real=False) == loss
+    assert learner.ask(2, tell_pending=False) == batch
+
+
+def test_remove_unfinished_invalidates_pending_loss() -> None:
+    highest, lower = [Learner1D(lambda x: x, bounds=(-1, 1)) for _ in range(2)]
+    for child in (highest, lower):
+        child.tell_many([-1, 1], [-1, 1])
+    lower.tell(0.5, 0.5)
+
+    learner = BalancingLearner([highest, lower], strategy="loss")
+    learner.tell_pending((0, 0))
+    assert highest.loss(real=False) < learner.loss(real=False) < highest.loss()
+
+    learner.remove_unfinished()
+    assert learner.ask(1)[0] == [(0, 0)]
+
+
+def test_loss_strategy_with_empty_average_learners() -> None:
+    learner = BalancingLearner(
+        [AverageLearner(abs, atol=0.1) for _ in range(3)], strategy="loss"
+    )
+    assert len(learner.ask(7)[0]) == 7
 
 
 @pytest.mark.parametrize(
