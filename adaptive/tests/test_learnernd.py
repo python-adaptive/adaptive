@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import scipy.spatial
 
 from adaptive.learner import LearnerND
@@ -72,3 +73,20 @@ def test_vector_return_with_a_flat_layer():
     for function in [h1, h2, h3]:
         learner = LearnerND(function, bounds=[(-1, 1), (-1, 1)])
         simple(learner, loss_goal=0.1)
+
+
+@pytest.mark.parametrize(
+    "ndim, names",
+    [(2, ["x", "y"]), (3, ["x", "y", "z"]), (4, ["x0", "x1", "x2", "x3"])],
+)
+def test_dataframe_default_point_names(ndim, names):
+    pytest.importorskip("pandas")
+    learner = LearnerND(np.sum, bounds=[(-1, 1)] * ndim)
+    simple(learner, npoints_goal=20)
+
+    df = learner.to_dataframe(with_default_function_args=False)
+    assert list(df.columns) == [*names, "value"]
+
+    loaded = learner.new()
+    loaded.load_dataframe(df, with_default_function_args=False)
+    assert loaded.data == learner.data
