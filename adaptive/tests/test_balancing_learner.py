@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 
 from adaptive.learner import AverageLearner, BalancingLearner, Learner1D, Learner2D
@@ -101,6 +103,30 @@ def test_loss_strategy_with_empty_average_learners() -> None:
         [AverageLearner(abs, atol=0.1) for _ in range(3)], strategy="loss"
     )
     assert len(learner.ask(7)[0]) == 7
+
+
+def test_loss_strategy_refreshes_learner2d_loss_after_tell() -> None:
+    def f(xy, amplitude):
+        x, y = xy
+        return x + amplitude * (1 - x**2) * (1 - y**2)
+
+    learner = BalancingLearner(
+        [
+            Learner2D(partial(f, amplitude=a), bounds=((-1, 1), (-1, 1)))
+            for a in (2, 0.2)
+        ],
+        strategy="loss",
+    )
+    for child in learner.learners:
+        corners, _ = child.ask(4)
+        child.tell_many(corners, map(child.function, corners))
+
+    points, _ = learner.ask(2)
+    learner.tell_many(points, map(learner.function, points))
+
+    assert learner.loss(real=False) == learner.loss(real=True)
+    [(index, _)], _ = learner.ask(1)
+    assert index == 0
 
 
 @pytest.mark.parametrize(
