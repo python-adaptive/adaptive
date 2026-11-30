@@ -148,8 +148,8 @@ class DataSaver(BaseLearner):
         )
         keys = df.attrs.get("inputs", list(input_names))
         for _, x in df[keys + [extra_data_name]].iterrows():
-            key = _to_key(x[:-1])
-            self.extra_data[key] = x[-1]
+            key = _to_key(x.iloc[:-1])
+            self.extra_data[key] = x.iloc[-1]
 
     def _get_data(self) -> tuple[Any, OrderedDict[Any, Any]]:
         return self.learner._get_data(), self.extra_data

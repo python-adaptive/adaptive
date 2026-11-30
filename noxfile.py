@@ -21,8 +21,8 @@ def pytest_min_deps(session: nox.Session) -> None:
 
 @nox.session(python=python)
 def pytest_all_deps(session: nox.Session) -> None:
-    """Run pytest with "other" optional dependencies."""
-    session.install(".[test,other]")
+    """Run pytest with "other" optional dependencies and pandas."""
+    session.install(".[test,other]", "pandas")
     session.run("coverage", "erase")
     session.run("pytest", *xdist)
 
