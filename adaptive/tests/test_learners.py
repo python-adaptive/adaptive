@@ -778,22 +778,17 @@ def add_time(f):
 def test_to_dataframe(learner_type, f, learner_kwargs):
     import pandas
 
-    if learner_type is LearnerND:
-        kw = {"point_names": tuple("xyz")[: len(learner_kwargs["bounds"])]}
-    else:
-        kw = {}
-
     learner = learner_type(generate_random_parametrization(f), **learner_kwargs)
 
     # Test empty dataframe
-    df = learner.to_dataframe(**kw)
+    df = learner.to_dataframe()
     assert len(df) == 0
     assert "inputs" in df.attrs
     assert "output" in df.attrs
 
     # Run the learner
     simple_run(learner, 100)
-    df = learner.to_dataframe(**kw)
+    df = learner.to_dataframe()
     assert isinstance(df, pandas.DataFrame)
     if learner_type is AverageLearner1D:
         assert len(df) == learner.nsamples
@@ -802,7 +797,7 @@ def test_to_dataframe(learner_type, f, learner_kwargs):
 
     # Add points from the DataFrame to a new empty learner
     learner2 = learner.new()
-    learner2.load_dataframe(df, **kw)
+    learner2.load_dataframe(df)
     assert learner2.npoints == learner.npoints
 
     # Test this for a learner in a BalancingLearner
@@ -812,7 +807,7 @@ def test_to_dataframe(learner_type, f, learner_kwargs):
     ]
     bal_learner = BalancingLearner(learners)
     simple_run(bal_learner, 100)
-    df_bal = bal_learner.to_dataframe(**kw)
+    df_bal = bal_learner.to_dataframe()
     assert isinstance(df_bal, pandas.DataFrame)
 
     if learner_type is not AverageLearner1D:
@@ -824,7 +819,7 @@ def test_to_dataframe(learner_type, f, learner_kwargs):
         for _ in range(2)
     ]
     bal_learner2 = BalancingLearner(learners2)
-    bal_learner2.load_dataframe(df_bal, **kw)
+    bal_learner2.load_dataframe(df_bal)
     assert bal_learner2.npoints == bal_learner.npoints
 
     if learner_type is SequenceLearner:
@@ -837,9 +832,9 @@ def test_to_dataframe(learner_type, f, learner_kwargs):
         add_time(generate_random_parametrization(f)), **learner_kwargs
     )
     data_saver = DataSaver(learner, operator.itemgetter("result"))
-    df = data_saver.to_dataframe(**kw)  # test if empty dataframe works
+    df = data_saver.to_dataframe()  # test if empty dataframe works
     simple_run(data_saver, 100)
-    df = data_saver.to_dataframe(**kw)
+    df = data_saver.to_dataframe()
     if learner_type is AverageLearner1D:
         assert len(df) == data_saver.nsamples
     else:
@@ -847,7 +842,7 @@ def test_to_dataframe(learner_type, f, learner_kwargs):
 
     # Test loading from a DataFrame into a new DataSaver
     data_saver2 = data_saver.new()
-    data_saver2.load_dataframe(df, **kw)
+    data_saver2.load_dataframe(df)
     assert data_saver2.extra_data.keys() == data_saver.extra_data.keys()
     assert all(
         data_saver2.extra_data[k] == data_saver.extra_data[k]

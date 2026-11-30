@@ -441,11 +441,16 @@ class LearnerND(BaseLearner):
         of ``learner.function``."""
         return np.array([(*p, *np.atleast_1d(v)) for p, v in sorted(self.data.items())])
 
+    def _default_point_names(self) -> tuple[str, ...]:
+        if self.ndim <= 3:
+            return ("x", "y", "z")[: self.ndim]
+        return tuple(f"x{i}" for i in range(self.ndim))
+
     def to_dataframe(  # type: ignore[override]
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
-        point_names: tuple[str, ...] = ("x", "y", "z"),
+        point_names: tuple[str, ...] | None = None,
         value_name: str = "value",
     ) -> pandas.DataFrame:
         """Return the data as a `pandas.DataFrame`.
@@ -460,7 +465,8 @@ class LearnerND(BaseLearner):
             by default "function."
         point_names : tuple[str, ...], optional
             Names of the input points, should be the same length as number
-            of input parameters by default ("x", "y", "z" )
+            of input parameters. By default ``("x", "y", "z")`` cut to the
+            number of dimensions, or ``("x0", "x1", ...)`` above three.
         value_name : str, optional
             Name of the output value, by default "value"
 
@@ -475,6 +481,8 @@ class LearnerND(BaseLearner):
         """
         if not with_pandas:
             raise ImportError("pandas is not installed.")
+        if point_names is None:
+            point_names = self._default_point_names()
         if len(point_names) != self.ndim:
             raise ValueError(
                 f"point_names ({point_names}) should have the"
@@ -493,7 +501,7 @@ class LearnerND(BaseLearner):
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
-        point_names: tuple[str, ...] = ("x", "y", "z"),
+        point_names: tuple[str, ...] | None = None,
         value_name: str = "value",
     ):
         """Load data from a `pandas.DataFrame`.
@@ -511,11 +519,14 @@ class LearnerND(BaseLearner):
             by default True
         function_prefix : str, optional
             The ``function_prefix`` used in ``to_dataframe``, by default "function."
-        point_names : str, optional
-            The ``point_names`` used in ``to_dataframe``, by default ("x", "y", "z")
+        point_names : tuple[str, ...], optional
+            The ``point_names`` used in ``to_dataframe``, by default the same
+            default as in ``to_dataframe``
         value_name : str, optional
             The ``value_name`` used in ``to_dataframe``, by default "value"
         """
+        if point_names is None:
+            point_names = self._default_point_names()
         self.tell_many(df[list(point_names)].values, df[value_name].values)
         if with_default_function_args:
             self.function = partial_function_from_dataframe(
