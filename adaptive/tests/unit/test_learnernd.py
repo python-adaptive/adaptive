@@ -6,6 +6,7 @@ from scipy.spatial import ConvexHull
 
 from adaptive.learner.base_learner import uses_nth_neighbors
 from adaptive.learner.learnerND import LearnerND, curvature_loss_function
+from adaptive.learner.triangulation_backend import resolve_triangulation_class
 
 
 def ring_of_fire(xy):
@@ -32,6 +33,23 @@ def test_learnerND_accepts_ConvexHull_as_input():
     learner = LearnerND(ring_of_fire, bounds=triangle)
     assert learner.nth_neighbors == 0
     assert np.allclose(learner._bbox, [(0, 2), (0, 1)])
+
+
+@pytest.mark.parametrize("backend", ["python", "rust"])
+def test_learnerND_rejects_1d_bounds(backend):
+    if backend == "rust":
+        try:
+            resolve_triangulation_class("rust")
+        except ImportError as exc:
+            pytest.skip(str(exc))
+
+    with pytest.raises(ValueError, match="Learner1D"):
+        LearnerND(sum, bounds=[(-1, 1)], triangulation_backend=backend)
+
+
+def test_learnerND_rejects_empty_bounds():
+    with pytest.raises(ValueError, match="ndim=0"):
+        LearnerND(sum, bounds=[])
 
 
 def test_learnerND_anisotropic_is_keyword_only():
