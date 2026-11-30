@@ -941,10 +941,9 @@ class LearnerND(BaseLearner):
             # this is the first point, nothing to do, just set the range
             self._min_value = np.min(new_output)
             self._max_value = np.max(new_output)
-            self._old_scale = self._scale or 1
+            self._old_scale = self._scale
             return False
 
-        # if range in one or more directions is doubled, then update all losses
         self._min_value = min(self._min_value, np.min(new_output))
         self._max_value = max(self._max_value, np.max(new_output))
 
@@ -964,7 +963,10 @@ class LearnerND(BaseLearner):
 
         self._output_multiplier = scale_multiplier
 
-        scale_factor = self._scale / self._old_scale
+        if self._old_scale == 0:
+            scale_factor = math.inf if self._scale > 0 else 1
+        else:
+            scale_factor = self._scale / self._old_scale
         if scale_factor > self._recompute_losses_factor:
             self._old_scale = self._scale
             self._recompute_all_losses()
@@ -1014,7 +1016,7 @@ class LearnerND(BaseLearner):
             if n is None:
                 # Calculate how many grid points are needed.
                 # factor from A=√3/4 * a² (equilateral triangle)
-                scale_factor = np.product(np.diag(self._transform))
+                scale_factor = np.prod(np.diag(self._transform))
                 a_sq = np.sqrt(np.min(self.tri.volumes()) * scale_factor)
                 n = max(10, int(0.658 / a_sq))
 
@@ -1089,7 +1091,7 @@ class LearnerND(BaseLearner):
             if n is None:
                 # Calculate how many grid points are needed.
                 # factor from A=√3/4 * a² (equilateral triangle)
-                scale_factor = np.product(np.diag(self._transform))
+                scale_factor = np.prod(np.diag(self._transform))
                 a_sq = np.sqrt(np.min(self.tri.volumes()) * scale_factor)
                 n = max(10, int(0.658 / a_sq))
 

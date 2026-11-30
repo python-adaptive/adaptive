@@ -64,6 +64,37 @@ def test_interior_vs_bbox_gives_same_result():
     assert learner.data == control.data
 
 
+def test_scale_invariance_with_small_output_range():
+    def f(xy):
+        x, y = xy
+        return 0.4 / (1 + 10 * (x**2 + 2 * y**2))
+
+    bounds = [(-1, 1)] * 2
+    learner = LearnerND(f, bounds)
+    scaled = LearnerND(lambda xy: 1000 * f(xy), bounds)
+    simple(learner, npoints_goal=30)
+    simple(scaled, npoints_goal=30)
+
+    assert list(learner.data) == list(scaled.data)
+
+
+@pytest.mark.parametrize("ndim", [2, 3], ids=["plot", "plot_slice"])
+def test_plot_with_automatic_grid_size(ndim):
+    hv = pytest.importorskip("holoviews")
+    pytest.importorskip("bokeh")
+    hv.extension("bokeh")
+    learner = LearnerND(sum, bounds=[(-1, 1)] * ndim)
+    simple(learner, npoints_goal=2**ndim)
+
+    if ndim == 2:
+        image = learner.plot(n=None).values()[0]
+    else:
+        image = learner.plot_slice({2: 0.0}, n=None)
+
+    assert isinstance(image, hv.Image)
+    assert image.data.size > 0
+
+
 def test_vector_return_with_a_flat_layer():
     f = generate_random_parametrization(ring_of_fire)
     g = generate_random_parametrization(ring_of_fire)
