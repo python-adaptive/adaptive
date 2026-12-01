@@ -262,6 +262,9 @@ def _simplex_evaluation_priority(key):
 class LearnerND(BaseLearner):
     """Learns and predicts a function 'f: ℝ^N → ℝ^M'.
 
+    The input dimension N must be at least 2. For 1D functions, use
+    `~adaptive.Learner1D`.
+
     Parameters
     ----------
     func: callable
@@ -365,6 +368,14 @@ class LearnerND(BaseLearner):
             self._interior = None
 
         self.ndim = len(self._bbox)
+        if self.ndim == 1:
+            raise ValueError(
+                "LearnerND only supports dim >= 2; use Learner1D for 1D functions."
+            )
+        if self.ndim < 2:
+            raise ValueError(
+                f"LearnerND only supports dim >= 2 (got ndim={self.ndim})."
+            )
 
         self.function = func
         self._tri = None
