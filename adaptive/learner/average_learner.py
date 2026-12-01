@@ -215,7 +215,7 @@ class AverageLearner(BaseLearner):
             n = self.npoints if real else self.n_requested
         else:
             n = n
-        if n < self.min_npoints:
+        if min(self.npoints, n) < self.min_npoints:
             return np.inf
         standard_error = self.std / sqrt(n)
         aloss = standard_error / self.atol

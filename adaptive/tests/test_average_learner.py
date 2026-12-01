@@ -67,6 +67,13 @@ def test_min_npoints():
         assert learner.npoints >= max(2, min_npoints)
 
 
+def test_pending_loss_without_evaluated_points() -> None:
+    learner = AverageLearner(f_unused, atol=0.1)
+    learner.tell_pending(0)
+    learner.tell_pending(1)
+    assert learner.loss(real=False) == np.inf
+
+
 def test_zero_mean():
     # see https://github.com/python-adaptive/adaptive/issues/275
     learner = AverageLearner(f_unused, rtol=0.01)
