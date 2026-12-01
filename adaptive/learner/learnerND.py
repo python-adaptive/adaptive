@@ -245,7 +245,7 @@ def choose_point_in_simplex(simplex, transform=None):
         point = (simplex[i, :] + simplex[j, :]) / 2
 
     if transform is not None:
-        point = np.linalg.solve(transform, point)  # undo the transform
+        point = np.linalg.solve(transform.T, point)  # undo the transform
 
     return point
 
