@@ -184,7 +184,7 @@ class BalancingLearner(BaseLearner):
                 if index not in self._ask_cache:
                     self._ask_cache[index] = learner.ask(n=1, tell_pending=False)
                 points, loss_improvements = self._ask_cache[index]
-                if not points:  # This learner has no point to give now.
+                if len(points) == 0:  # This learner has no point to give now.
                     continue
                 to_select.append(
                     ((index, points[0]), (loss_improvements[0], -total_points[index]))
@@ -226,7 +226,7 @@ class BalancingLearner(BaseLearner):
             if index not in self._ask_cache:
                 self._ask_cache[index] = self.learners[index].ask(n=1)
             points, loss_improvements = self._ask_cache[index]
-            if not points:
+            if len(points) == 0:
                 exhausted.add(index)
                 continue
             total_points[index] += 1
@@ -256,7 +256,7 @@ class BalancingLearner(BaseLearner):
             if index not in self._ask_cache:
                 self._ask_cache[index] = self.learners[index].ask(n=1)
             points, loss_improvements = self._ask_cache[index]
-            if not points:
+            if len(points) == 0:
                 exhausted.add(index)
                 continue
             total_points[index] += 1
@@ -274,10 +274,10 @@ class BalancingLearner(BaseLearner):
         points, loss_improvements = [], []
         for _ in range(n):
             # Skip learners that have no point to give now, at most one round.
-            for _ in range(len(self.learners)):
+            for _attempt in range(len(self.learners)):
                 index = next(self._cycle)
                 point, loss_improvement = self.learners[index].ask(n=1)
-                if point:
+                if len(point) != 0:
                     break
             else:
                 break
