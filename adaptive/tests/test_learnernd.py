@@ -3,6 +3,8 @@ import pytest
 import scipy.spatial
 
 from adaptive.learner import LearnerND
+from adaptive.learner.learnerND import choose_point_in_simplex
+from adaptive.learner.triangulation import point_in_simplex
 from adaptive.runner import BlockingRunner, replay_log, simple
 
 from .test_learners import generate_random_parametrization, ring_of_fire
@@ -121,3 +123,24 @@ def test_dataframe_default_point_names(ndim, names):
     loaded = learner.new()
     loaded.load_dataframe(df, with_default_function_args=False)
     assert loaded.data == learner.data
+
+
+def test_choose_point_in_simplex_non_symmetric_transform():
+    simplex = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 10.0]])
+    transform = np.array([[2.0, 0.5], [1.0, 0.1]])
+    point = choose_point_in_simplex(simplex, transform=transform)
+    expected_in_transformed = choose_point_in_simplex(simplex @ transform)
+    assert point_in_simplex(point, simplex)
+    np.testing.assert_allclose(point @ transform, expected_in_transformed)
+
+
+def test_anisotropic_unequal_bounds():
+    def f(xy):
+        x, y = xy
+        return 5 * x + 0.5 * y + x**2
+
+    learner = LearnerND(f, bounds=[(0, 1), (0, 10)], anisotropic=True)
+    simple(learner, npoints_goal=30)
+
+    assert learner.npoints == 30
+    assert all(learner.inside_bounds(p) for p in learner.data)
