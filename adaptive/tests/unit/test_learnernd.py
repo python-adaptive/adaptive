@@ -65,3 +65,31 @@ def test_learnerND_raises_if_too_many_neigbors():
     assert loss.nth_neighbors == 2
     with pytest.raises(NotImplementedError):
         LearnerND(ring_of_fire, bounds=[(-1, 1), (-1, 1)], loss_per_simplex=loss)
+
+
+def test_recomputes_cached_losses_when_output_range_grows():
+    learner = LearnerND(sum, bounds=[(0, 1)] * 2)
+    learner.tell_many([(0, 0), (0, 1), (1, 0), (1, 1)], [0.0, 0.0, 0.45, 0.3])
+    old_loss = learner.loss()
+
+    # Grow the range without adding a point that would change the triangulation.
+    learner._update_range(0.67)
+
+    assert learner.loss() < old_loss
+    assert learner._losses == pytest.approx(
+        {simplex: learner._compute_loss(simplex) for simplex in learner.tri.simplices}
+    )
+
+
+@pytest.mark.parametrize(
+    ("initial", "grown"),
+    [(0.0, 0.46), ([0.0, 0.45], [0.0, 0.46])],
+    ids=["constant", "vector"],
+)
+def test_update_range_at_recompute_factor_one(initial, grown):
+    learner = LearnerND(sum, bounds=[(0, 1)] * 2)
+    learner._recompute_losses_factor = 1
+
+    assert not learner._update_range(initial)
+    assert not learner._update_range(initial)
+    assert learner._update_range(grown)
