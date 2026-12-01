@@ -8,8 +8,6 @@ from functools import partial
 from operator import itemgetter
 from typing import Any, Literal, TypeAlias, cast
 
-import numpy as np
-
 from adaptive.learner.base_learner import BaseLearner, LearnerType
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.types import Int, Real
@@ -186,9 +184,13 @@ class BalancingLearner(BaseLearner):
                 if index not in self._ask_cache:
                     self._ask_cache[index] = learner.ask(n=1, tell_pending=False)
                 points, loss_improvements = self._ask_cache[index]
+                if len(points) == 0:  # This learner has no point to give now.
+                    continue
                 to_select.append(
                     ((index, points[0]), (loss_improvements[0], -total_points[index]))
                 )
+            if not to_select:
+                break
 
             # Choose the optimal improvement.
             (index, point), (loss_improvement, _) = max(to_select, key=itemgetter(1))
@@ -196,47 +198,73 @@ class BalancingLearner(BaseLearner):
             selected.append(((index, point), loss_improvement))
             self.tell_pending((index, point))
 
+        if not selected:
+            return [], []
         points, loss_improvements = map(list, zip(*selected))
         return points, loss_improvements
 
     def _ask_and_tell_based_on_loss(
         self, n: int
     ) -> tuple[list[tuple[int, Any]], list[float]]:
-        selected = []  # tuples ((learner_index, point), loss_improvement)
+        selected: list[
+            tuple[tuple[int, Any], float]
+        ] = []  # tuples ((learner_index, point), loss_improvement)
         total_points = [lrn.npoints + len(lrn.pending_points) for lrn in self.learners]
-        for _ in range(n):
+        exhausted: set[int] = set()  # learners that have no point to give now
+        while len(selected) < n and len(exhausted) < len(self.learners):
             losses = self._losses(real=False)
             index, _ = max(
-                enumerate(zip(losses, (-n for n in total_points))), key=itemgetter(1)
+                (
+                    (i, (losses[i], -total_points[i]))
+                    for i in range(len(self.learners))
+                    if i not in exhausted
+                ),
+                key=itemgetter(1),
             )
-            total_points[index] += 1
 
             # Take the points from the cache
             if index not in self._ask_cache:
                 self._ask_cache[index] = self.learners[index].ask(n=1)
             points, loss_improvements = self._ask_cache[index]
+            if len(points) == 0:
+                exhausted.add(index)
+                continue
+            total_points[index] += 1
 
             selected.append(((index, points[0]), loss_improvements[0]))
             self.tell_pending((index, points[0]))
 
+        if not selected:
+            return [], []
         points, loss_improvements = map(list, zip(*selected))
         return points, loss_improvements
 
     def _ask_and_tell_based_on_npoints(
         self, n: Int
     ) -> tuple[list[tuple[Int, Any]], list[float]]:
-        selected = []  # tuples ((learner_index, point), loss_improvement)
+        selected: list[
+            tuple[tuple[Int, Any], float]
+        ] = []  # tuples ((learner_index, point), loss_improvement)
         total_points = [lrn.npoints + len(lrn.pending_points) for lrn in self.learners]
-        for _ in range(n):
-            index = np.argmin(total_points)
+        exhausted: set[int] = set()  # learners that have no point to give now
+        while len(selected) < n and len(exhausted) < len(self.learners):
+            index = min(
+                (i for i in range(len(self.learners)) if i not in exhausted),
+                key=total_points.__getitem__,
+            )
             # Take the points from the cache
             if index not in self._ask_cache:
                 self._ask_cache[index] = self.learners[index].ask(n=1)
             points, loss_improvements = self._ask_cache[index]
+            if len(points) == 0:
+                exhausted.add(index)
+                continue
             total_points[index] += 1
             selected.append(((index, points[0]), loss_improvements[0]))
             self.tell_pending((index, points[0]))
 
+        if not selected:
+            return [], []
         points, loss_improvements = map(list, zip(*selected))
         return points, loss_improvements
 
@@ -245,8 +273,14 @@ class BalancingLearner(BaseLearner):
     ) -> tuple[list[tuple[Int, Any]], list[float]]:
         points, loss_improvements = [], []
         for _ in range(n):
-            index = next(self._cycle)
-            point, loss_improvement = self.learners[index].ask(n=1)
+            # Skip learners that have no point to give now, at most one round.
+            for _attempt in range(len(self.learners)):
+                index = next(self._cycle)
+                point, loss_improvement = self.learners[index].ask(n=1)
+                if len(point) != 0:
+                    break
+            else:
+                break
             points.append((index, point[0]))
             loss_improvements.append(loss_improvement[0])
             self.tell_pending((index, point[0]))

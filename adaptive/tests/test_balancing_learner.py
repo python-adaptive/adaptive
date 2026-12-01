@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
+import numpy as np
 import pytest
 
-from adaptive.learner import AverageLearner, BalancingLearner, Learner1D, Learner2D
-from adaptive.runner import simple
+from adaptive.learner import (
+    AverageLearner,
+    BalancingLearner,
+    BaseLearner,
+    Learner1D,
+    Learner2D,
+    SequenceLearner,
+)
+from adaptive.runner import BlockingRunner, simple
 
 strategies = ["loss", "loss_improvements", "npoints", "cycle"]
 
@@ -54,6 +63,70 @@ def test_ask_0(strategy):
     learner = BalancingLearner(learners, strategy=strategy)
     points, _ = learner.ask(0)
     assert len(points) == 0
+
+
+@pytest.mark.parametrize("strategy", strategies)
+def test_learners_that_run_out_of_points(strategy):
+    # A SequenceLearner has no point to give once it handed out its sequence;
+    # the others must still be balanced until all are done (#213).
+    learners = [SequenceLearner(lambda x: x, range(k)) for k in (3, 10, 25)]
+    bl = BalancingLearner(learners, strategy=strategy)
+    simple(bl, lambda bl: all(lrn.done() for lrn in bl.learners))
+    assert [lrn.npoints for lrn in learners] == [3, 10, 25]
+
+
+@pytest.mark.parametrize("strategy", strategies)
+def test_blocking_runner_with_exhausted_learners(strategy):
+    learners = [SequenceLearner(lambda x: x, range(k)) for k in (3, 10, 25)]
+    bl = BalancingLearner(learners, strategy=strategy)
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        BlockingRunner(bl, executor=executor)
+    assert [lrn.npoints for lrn in learners] == [3, 10, 25]
+
+
+@pytest.mark.parametrize("strategy", strategies)
+def test_ask_with_numpy_points(strategy):
+    class ArrayLearner(BaseLearner):
+        def __init__(self):
+            self.function = abs
+            self.data = {}
+            self.pending_points = set()
+            self.npoints = 0
+
+        def ask(self, n, tell_pending=True):
+            if n == 0 or 0 in self.data or 0 in self.pending_points:
+                return np.array([]), []
+            if tell_pending:
+                self.tell_pending(0)
+            return np.array([0]), [1.0]
+
+        def tell_pending(self, x):
+            self.pending_points.add(x)
+
+        def loss(self, real=True):
+            return 1.0
+
+        def _unsupported(self, *_args, **_kwargs):
+            raise NotImplementedError
+
+        _get_data = _set_data = new = remove_unfinished = _unsupported
+        to_dataframe = load_dataframe = _unsupported
+
+    bl = BalancingLearner([ArrayLearner()], strategy=strategy)
+    assert bl.ask(1, tell_pending=False) == ([(0, 0)], [1.0])
+    assert not bl.pending_points
+    assert bl.ask(2) == ([(0, 0)], [1.0])
+    assert bl.pending_points == {(0, 0)}
+    assert bl.ask(1) == ([], [])
+
+
+@pytest.mark.parametrize("strategy", strategies)
+def test_ask_more_points_than_left(strategy):
+    learners = [SequenceLearner(lambda x: x, range(k)) for k in (1, 2)]
+    bl = BalancingLearner(learners, strategy=strategy)
+    points, _ = bl.ask(10)
+    assert sorted(points) == [(0, (0, 0)), (1, (0, 0)), (1, (1, 1))]
+    assert bl.ask(10) == ([], [])
 
 
 def test_ask_without_pending_restores_learner2d_state():
