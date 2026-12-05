@@ -5,6 +5,7 @@ import time
 
 import flaky
 import numpy as np
+import pytest
 
 from adaptive.learner import Learner1D
 from adaptive.learner.learner1D import curvature_loss_function
@@ -414,3 +415,39 @@ def test_inf_loss_with_missing_bounds():
     BlockingRunner(learner, loss_goal=0.01)
 
     assert learner.npoints >= 5
+
+
+@pytest.mark.parametrize("first_bound", [-1, 1])
+def test_inf_loss_while_bounds_are_pending(first_bound):
+    # A parallel runner often gets the middle points back before the bounds.
+    # The loss must stay infinite until both bounds are in, or a loss goal
+    # stops the runner without them (#316).
+    learner = Learner1D(lambda x: 0, bounds=(-1, 1))
+    points, _ = learner.ask(4)
+    for x in points:
+        if x not in learner.bounds:
+            learner.tell(x, 0)
+    assert learner.pending_points == {-1, 1}
+    assert learner.loss() == np.inf
+
+    learner.tell(first_bound, 0)
+    assert learner.loss() == np.inf
+    if first_bound == -1:
+        assert learner.loss(real=False) == pytest.approx(1 / 3)
+
+    learner.tell(-first_bound, 0)
+    assert np.isfinite(learner.loss())
+
+
+def test_expected_loss_with_pending_bounds():
+    learner = Learner1D(lambda x: x, bounds=(-1, 1))
+    points, _ = learner.ask(4, tell_pending=False)
+    for x in points:
+        if x not in learner.bounds:
+            learner.tell(x, x)
+    assert learner.loss(real=False) == np.inf
+
+    learner.ask(2)
+    assert learner.pending_points == {-1, 1}
+    assert learner.loss() == np.inf
+    assert np.isfinite(learner.loss(real=False))

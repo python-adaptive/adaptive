@@ -178,6 +178,18 @@ def test_loss_strategy_with_empty_average_learners() -> None:
     assert len(learner.ask(7)[0]) == 7
 
 
+def test_loss_strategy_with_pending_bound() -> None:
+    slow, ready = [Learner1D(lambda x: x, bounds=(0, 1)) for _ in range(2)]
+    for child in (slow, ready):
+        child.tell_many([0, 0.5], [0, 0.5])
+    slow.tell_pending(1)
+    ready.tell(1, 1)
+
+    bl = BalancingLearner([slow, ready], strategy="loss")
+    points, _ = bl.ask(8)
+    assert {index for index, _ in points} == {0, 1}
+
+
 def test_loss_strategy_refreshes_learner2d_loss_after_tell() -> None:
     def f(xy, amplitude):
         x, y = xy

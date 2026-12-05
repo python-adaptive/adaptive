@@ -421,7 +421,13 @@ class Learner1D(BaseLearner):
 
     @cache_latest
     def loss(self, real: bool = True) -> float:
-        if self._missing_bounds():
+        # Real loss checks self.data so a parallel runner's loss goal cannot
+        # stop while bounds are pending. Expected loss checks _missing_bounds()
+        # so BalancingLearner(strategy="loss") doesn't starve siblings while
+        # a bound is in flight.
+        if real and any(bound not in self.data for bound in self.bounds):
+            return np.inf
+        if not real and self._missing_bounds():
             return np.inf
         losses = self.losses if real else self.losses_combined
         if not losses:
