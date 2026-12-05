@@ -414,3 +414,23 @@ def test_inf_loss_with_missing_bounds():
     BlockingRunner(learner, loss_goal=0.01)
 
     assert learner.npoints >= 5
+
+
+def test_inf_loss_while_bounds_are_pending():
+    # A parallel runner often gets the middle points back before the bounds.
+    # The loss must stay infinite until both bounds are in, or a loss goal
+    # stops the runner without them (#316).
+    learner = Learner1D(lambda x: 0, bounds=(-1, 1))
+    points, _ = learner.ask(4)
+    for x in points:
+        if x not in learner.bounds:
+            learner.tell(x, 0)
+    assert learner.pending_points == {-1, 1}
+    assert learner.loss() == np.inf
+    assert learner.loss(real=False) == np.inf
+
+    learner.tell(-1, 0)
+    assert learner.loss() == np.inf
+
+    learner.tell(1, 0)
+    assert np.isfinite(learner.loss())

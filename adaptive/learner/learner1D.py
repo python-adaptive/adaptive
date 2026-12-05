@@ -421,7 +421,10 @@ class Learner1D(BaseLearner):
 
     @cache_latest
     def loss(self, real: bool = True) -> float:
-        if self._missing_bounds():
+        # A bound that is only pending counts as missing too: a parallel
+        # runner often gets the middle points back first, and a finite loss
+        # would let its goal stop it before the bounds are evaluated.
+        if any(bound not in self.data for bound in self.bounds):
             return np.inf
         losses = self.losses if real else self.losses_combined
         if not losses:
