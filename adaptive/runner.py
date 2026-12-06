@@ -124,7 +124,8 @@ class BaseRunner(metaclass=abc.ABCMeta):
     -------
     overhead : callable
         The overhead in percent of using Adaptive. Essentially, this is
-        ``100 * (1 - total_elapsed_function_time / self.elapsed_time())``.
+        ``100 * (1 - total_function_time / (n_workers * elapsed_time))``,
+        with ``n_workers`` counted as it changes.
 
     """
 
@@ -172,7 +173,14 @@ class BaseRunner(metaclass=abc.ABCMeta):
         # Timing
         self.start_time = time.time()
         self.end_time: float | None = None
-        self._elapsed_function_time = 0
+        self._elapsed_function_time = 0  # summed over all evaluations
+        # Worker-seconds the executor offered, which `overhead` divides by.
+        # The number of workers can change during a run (an adaptively scaling
+        # cluster), so it is summed piece by piece; see `_count_worker_time`.
+        self._worker_time = 0.0
+        self._worker_time_until = self.start_time
+        self._nworkers = 0
+        self._capacity: int | None = None
 
         # Error handling attributes
         self.retries = retries
@@ -221,7 +229,10 @@ class BaseRunner(metaclass=abc.ABCMeta):
     def overhead(self) -> float:
         """Overhead of using Adaptive and the executor in percent.
 
-        This is measured as ``100 * (1 - t_function / t_elapsed)``.
+        This is measured as ``100 * (1 - t_function / t_workers)``, where
+        ``t_function`` is the time of all function evaluations together and
+        ``t_workers`` the elapsed time times the number of workers, summed
+        piece by piece when that number changes.
 
         Notes
         -----
@@ -238,8 +249,22 @@ class BaseRunner(metaclass=abc.ABCMeta):
             # When no function is done executing, the overhead cannot
             # reliably be determined, so 0 is the best we can do.
             return 0
-        t_total = self.elapsed_time()
-        return (1 - t_function / t_total) * 100
+        return (1 - t_function / self._count_worker_time()) * 100
+
+    def _count_worker_time(self) -> float:
+        """Add the worker-seconds since the last call and return the total.
+
+        Between calls the capacity is ``max(n_workers, n_pending)``: when
+        workers leave while points are still pending, the pending points
+        count, because the function time is measured from submitting a point
+        to processing its result. The function time therefore never exceeds
+        the worker time, so the overhead stays between 0 and 100.
+        """
+        now = time.time() if self.end_time is None else self.end_time
+        if self._capacity is not None:
+            self._worker_time += self._capacity * (now - self._worker_time_until)
+            self._worker_time_until = now
+        return self._worker_time
 
     def _process_futures(
         self,
@@ -259,13 +284,15 @@ class BaseRunner(metaclass=abc.ABCMeta):
                     if self.raise_if_retries_exceeded:
                         self._do_raise(e, pid)
             else:
-                self._elapsed_function_time += t / self._get_max_tasks()
+                self._elapsed_function_time += t
                 self._to_retry.pop(pid, None)
                 self._tracebacks.pop(pid, None)
                 x = self._id_to_point.pop(pid)
                 if self.do_log:
                     self.log.append(("tell", x, y))  # type: ignore[union-attr]
                 self.learner.tell(x, y)
+        self._count_worker_time()
+        self._capacity = max(self._nworkers, len(self._pending_tasks))
 
     def _get_futures(
         self,
@@ -273,7 +300,11 @@ class BaseRunner(metaclass=abc.ABCMeta):
         # Launch tasks to replace the ones that completed
         # on the last iteration, making sure to fill workers
         # that have started since the last iteration.
-        n_new_tasks = max(0, self._get_max_tasks() - len(self._pending_tasks))
+        self._nworkers = self._get_max_tasks()
+        self._count_worker_time()
+        # The new tasks fill up to the number of workers, so this covers them.
+        self._capacity = max(self._nworkers, len(self._pending_tasks))
+        n_new_tasks = max(0, self._nworkers - len(self._pending_tasks))
 
         if self.do_log:
             self.log.append(("ask", n_new_tasks))  # type: ignore[union-attr]
@@ -319,10 +350,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def elapsed_time(self):
         """Return the total time elapsed since the runner
-        was started.
-
-        Is called in `overhead`.
-        """
+        was started."""
 
     @abc.abstractmethod
     def _submit(self, x):
@@ -415,7 +443,8 @@ class BlockingRunner(BaseRunner):
     overhead : callable
         The overhead in percent of using Adaptive. This includes the
         overhead of the executor. Essentially, this is
-        ``100 * (1 - total_elapsed_function_time / self.elapsed_time())``.
+        ``100 * (1 - total_function_time / (n_workers * elapsed_time))``,
+        with ``n_workers`` counted as it changes.
 
     """
 
@@ -574,7 +603,8 @@ class AsyncRunner(BaseRunner):
     overhead : callable
         The overhead in percent of using Adaptive. This includes the
         overhead of the executor. Essentially, this is
-        ``100 * (1 - total_elapsed_function_time / self.elapsed_time())``.
+        ``100 * (1 - total_function_time / (n_workers * elapsed_time))``,
+        with ``n_workers`` counted as it changes.
 
     Notes
     -----
