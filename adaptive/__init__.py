@@ -19,12 +19,11 @@ from adaptive.notebook_integration import (
 )
 from adaptive.runner import AsyncRunner, BlockingRunner, Runner
 
-from adaptive import learner, notebook_integration, runner, types, utils  # isort:skip
+from adaptive import learner, notebook_integration, runner, types as types, utils  # isort:skip
 
 __all__ = [
     "learner",
     "runner",
-    "types",
     "utils",
     "__version__",
     "AverageLearner",

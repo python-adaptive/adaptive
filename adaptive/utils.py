@@ -216,27 +216,31 @@ def _cache_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
     return "_".join(arg_strings + kwarg_strings)
 
 
+class _DaskCache(Protocol[T]):
+    cache: dict[str, Awaitable[T]]
+
+
 def daskify(
     client: AsyncDaskClient, cache: bool = False
 ) -> Callable[[Callable[P, T]], Callable[P, Awaitable[T]]]:
     from dask import delayed
 
     def _daskify(func: Callable[P, T]) -> Callable[P, Awaitable[T]]:
-        futures: dict[str, Awaitable[T]] | None = {} if cache else None
-        if futures is not None:
-            vars(func)["cache"] = futures
+        cached_func = cast("_DaskCache[T]", func)
+        if cache:
+            cached_func.cache = {}
 
         delayed_func = delayed(func)
 
         @wraps(func)
         async def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
-            if futures is not None:
+            if cache:
                 key = _cache_key(args, kwargs)
-                future = futures.get(key)
+                future = cached_func.cache.get(key)
 
                 if future is None:
                     future = client.compute(delayed_func(*args, **kwargs))
-                    futures[key] = future
+                    cached_func.cache[key] = future
             else:
                 future = client.compute(delayed_func(*args, **kwargs))
 

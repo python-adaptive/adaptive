@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, assert_type, get_type_hints
+from typing import TYPE_CHECKING, Any, assert_type, get_type_hints
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,7 +25,7 @@ from adaptive import (
     SequenceLearner,
     live_plot,
 )
-from adaptive.learner import triangulation_backend
+from adaptive.learner import triangulation, triangulation_backend
 from adaptive.learner.base_learner import uses_nth_neighbors
 from adaptive.learner.learner2D import triangle_loss as triangle_volume_loss
 from adaptive.learner.learnerND import std_loss
@@ -171,13 +171,24 @@ def check_plotter(runner: AsyncRunner[Learner1D]) -> None:
     runner.live_plot(plotter=lambda learner: learner.plot())
 
 
-def check_triangulation_type(tri: triangulation_backend.Triangulation) -> None:
-    assert tri.simplices
+def triangulation_dim(tri: triangulation_backend.TriangulationProtocol) -> int:
+    return tri.dim
 
 
 def check_backend() -> None:
     points = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]
-    check_triangulation_type(triangulation_backend.Triangulation(points))
+    assert triangulation_dim(triangulation_backend.Triangulation(points)) == 2
+    assert (
+        triangulation_dim(triangulation_backend.resolve_triangulation_class()(points))
+        == 2
+    )
+    assert triangulation_dim(triangulation.Triangulation(points)) == 2
+
+    if TYPE_CHECKING:
+        # The active backend may expose a read-only proxy, not a list. The
+        # unused-ignore checks must fail if copy() ever becomes accepted.
+        triangulation_backend.Triangulation(points).vertices.copy()  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+        triangulation_backend.resolve_triangulation_class()(points).vertices.copy()  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
 
 def check_rust_backend() -> None:
@@ -187,6 +198,9 @@ def check_rust_backend() -> None:
         triangulation_backend.resolve_triangulation_class(RustTriangulation)
     )
     assert rust_class is RustTriangulation
+    points = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]
+    assert triangulation_dim(RustTriangulation(points)) == 2
+    assert triangulation_dim(rust_class(points)) == 2
     learner = LearnerND(
         sphere, [(0.0, 1.0)] * 3, triangulation_backend=RustTriangulation
     )

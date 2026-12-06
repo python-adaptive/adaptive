@@ -1,13 +1,13 @@
 """Static interfaces for the untyped sorted mapping dependencies."""
 
-from collections.abc import Callable, KeysView, Mapping, Sequence
-from typing import TYPE_CHECKING, TypeVar
-
-_Key = TypeVar("_Key")
-_Value = TypeVar("_Value")
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import KeysView
+    from collections.abc import Callable, KeysView, Mapping, Sequence
+    from typing import TypeVar
+
+    _Key = TypeVar("_Key")
+    _Value = TypeVar("_Value")
 
     # The sorted mapping libraries are not typed. Their classes extend dict,
     # but keys() also supports indexing and slicing in sorted order.

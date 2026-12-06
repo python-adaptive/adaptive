@@ -39,10 +39,9 @@ from adaptive.learner.triangulation import (
 )
 from adaptive.learner.triangulation_backend import (
     Triangulation,
-    TriangulationProtocol,
     _BatchedTriangulation,
+    _LearnerTriangulation,
     _SimplicesProxy,
-    _TriangulationClass,
     circumsphere,
     point_in_simplex,
     resolve_triangulation_class,
@@ -422,7 +421,7 @@ class LearnerND(BaseLearner):
 
     # Class-level fallback so that learners restored from pickles made
     # before `triangulation_backend` existed keep working.
-    _triangulation_class: _TriangulationClass = Triangulation
+    _triangulation_class = cast("type[_LearnerTriangulation]", Triangulation)
 
     data: OrderedDict[_Point, _Value]
     pending_points: set[_Point]
@@ -436,7 +435,10 @@ class LearnerND(BaseLearner):
         anisotropic: bool = False,
         triangulation_backend: str | type[Any] = "auto",
     ) -> None:
-        self._triangulation_class = resolve_triangulation_class(triangulation_backend)
+        self._triangulation_class = cast(
+            "type[_LearnerTriangulation]",
+            resolve_triangulation_class(triangulation_backend),
+        )
         self._vdim: int | None = None
         # Prefer the Rust implementation of the default loss when the Rust
         # backend is active; it computes the same embedded simplex volume.
@@ -484,13 +486,13 @@ class LearnerND(BaseLearner):
             )
 
         self.function: Callable[[_Point], Any] = func
-        self._tri: TriangulationProtocol | None = None
+        self._tri: _LearnerTriangulation | None = None
         self._losses: dict[_Simplex, float] = {}
 
         self._pending_to_simplex: dict[_Point, _Simplex] = {}  # vertex → simplex
 
         # triangulation of the pending points inside a specific simplex
-        self._subtriangulations: dict[_Simplex, TriangulationProtocol] = {}
+        self._subtriangulations: dict[_Simplex, _LearnerTriangulation] = {}
 
         # scale to unit hypercube
         # for the input
@@ -663,7 +665,7 @@ class LearnerND(BaseLearner):
         return interpolate.LinearNDInterpolator(self.points, self.values)
 
     @property
-    def tri(self) -> TriangulationProtocol | None:
+    def tri(self) -> _LearnerTriangulation | None:
         """An `adaptive.learner.triangulation.Triangulation` instance
         with all the points of the learner."""
         if self._tri is not None:
@@ -680,7 +682,7 @@ class LearnerND(BaseLearner):
         self._update_losses(set(), self._tri.simplices)
         return self._tri
 
-    def _require_tri(self) -> TriangulationProtocol:
+    def _require_tri(self) -> _LearnerTriangulation:
         tri = self.tri
         assert tri is not None
         return tri

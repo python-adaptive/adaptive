@@ -1,11 +1,23 @@
+from __future__ import annotations
+
+import asyncio
 import inspect
 import pickle
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from importlib.resources import files
-from typing import TYPE_CHECKING, Any, assert_type, get_args, get_origin, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    assert_type,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 import numpy as np
 import pytest
@@ -48,8 +60,15 @@ def test_py_typed_marker() -> None:
 
 
 def test_legacy_types_attribute_in_fresh_interpreter() -> None:
+    code = (
+        "import adaptive, types; "
+        "assert adaptive.types.Real; "
+        "stdlib_types = types; "
+        "from adaptive import *; "
+        "assert types is stdlib_types"
+    )
     subprocess.run(
-        [sys.executable, "-c", "import adaptive; assert adaptive.types.Real"],
+        [sys.executable, "-c", code],
         check=True,
         timeout=20,
     )
@@ -173,3 +192,38 @@ def test_std_loss_returns_array() -> None:
     result = std_loss([(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)], [1.0, 2.0, 3.0], 1.0)
     assert isinstance(result, np.ndarray)
     assert result.shape == (1,)
+
+
+def test_daskify_caches_class_callbacks_and_honors_cache_replacement() -> None:
+    pytest.importorskip("dask")
+
+    @dataclass
+    class Result:
+        x: int
+        cache: ClassVar[dict[str, asyncio.Future[Result]]]
+
+    class Client:
+        calls = 0
+
+        def compute(self, job: Any) -> asyncio.Future[Result]:
+            self.calls += 1
+            future: asyncio.Future[Result] = asyncio.get_running_loop().create_future()
+            future.set_result(job.compute(scheduler="synchronous"))
+            return future
+
+    async def run() -> None:
+        client: Any = Client()
+        wrapped = utils.daskify(client, cache=True)(Result)
+        assert await wrapped(7) == Result(7)
+        cache = Result.cache
+        assert len(cache) == 1
+        assert await wrapped(7) == Result(7)
+        assert client.calls == 1
+
+        Result.cache = {}
+        assert await wrapped(7) == Result(7)
+        assert client.calls == 2
+        assert Result.cache.keys() == cache.keys()
+        assert Result.cache["7"] is not cache["7"]
+
+    asyncio.run(run())

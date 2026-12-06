@@ -19,14 +19,16 @@ The active backend is exposed as the string ``TRIANGULATION_BACKEND``
 
 Note that the pure-Python implementation in `adaptive.learner.triangulation`
 is always importable under its own name, regardless of the selected backend,
-so pickles that reference it keep working.
+so pickles that reference it keep working. Use ``Triangulation`` to construct
+an instance of the selected backend, and ``TriangulationProtocol`` to annotate
+instances from either backend.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeVar, cast, overload
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeVar, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -50,24 +52,25 @@ class _Indexable(Protocol[_T_co]):
     def __len__(self) -> int: ...
 
 
-class _SimplicesProxy(Protocol):
-    """The set operations the learners use on the Rust simplices proxy."""
-
+class _SimplexCollection(Protocol):
     def __contains__(self, simplex: _Simplex, /) -> bool: ...
-    def __rsub__(self, other: _SimplexSet, /) -> _SimplexSet: ...
     def __iter__(self) -> Iterator[_Simplex]: ...
     def __len__(self) -> int: ...
 
 
+class _SimplicesProxy(_SimplexCollection, Protocol):
+    def __rsub__(self, other: _SimplexSet, /) -> _SimplexSet: ...
+
+
 class TriangulationProtocol(Protocol):
-    """The triangulation interface shared by the learners' backends."""
+    """The common instance interface, including Rust's read-only views."""
 
     def __init__(self, coords: _PointsLike) -> None: ...
 
     @property
     def vertices(self) -> _Indexable[_Point]: ...
     @property
-    def simplices(self) -> _SimplexSet | _SimplicesProxy: ...
+    def simplices(self) -> _SimplexCollection: ...
     @property
     def vertex_to_simplices(self) -> _Indexable[_SimplexSet]: ...
     @property
@@ -75,13 +78,10 @@ class TriangulationProtocol(Protocol):
     @property
     def hull(self) -> set[int]: ...
 
-    @overload
-    def get_vertices(self, indices: Iterable[int]) -> list[_Point]: ...
-    @overload
-    def get_vertices(self, indices: Iterable[int | None]) -> list[_Point | None]: ...
+    def get_vertices(self, indices: Sequence[int]) -> list[_Point]: ...
     def locate_point(self, point: _PointLike) -> _Simplex: ...
     def point_in_simplex(
-        self, point: _PointLike, simplex: Iterable[int], eps: float = 1e-8
+        self, point: _PointLike, simplex: Sequence[int], eps: float = 1e-8
     ) -> bool | np.bool_: ...
     def add_point(
         self,
@@ -89,15 +89,26 @@ class TriangulationProtocol(Protocol):
         simplex: _Simplex | None = None,
         transform: _PointsLike | None = None,
     ) -> tuple[_SimplexSet, _SimplexSet]: ...
-    def volume(self, simplex: Iterable[int]) -> float: ...
+    def volume(self, simplex: Sequence[int]) -> float: ...
     def volumes(self) -> list[float]: ...
+
+
+class _LearnerTriangulation(TriangulationProtocol, Protocol):
+    # These operations work at runtime but are absent from the Rust 0.3.1 stubs.
+    @property
+    def simplices(self) -> _SimplexSet | _SimplicesProxy: ...
+
+    @overload
+    def get_vertices(self, indices: Iterable[int]) -> list[_Point]: ...
+    @overload
+    def get_vertices(self, indices: Iterable[int | None]) -> list[_Point | None]: ...
     def get_opposing_vertices(self, simplex: _Simplex) -> tuple[int | None, ...]: ...
     def get_simplices_attached_to_points(
         self, indices: Iterable[int]
     ) -> _SimplexSet: ...
 
 
-class _BatchedTriangulation(TriangulationProtocol, Protocol):
+class _BatchedTriangulation(_LearnerTriangulation, Protocol):
     """Optional accelerated query; callers must first check for it."""
 
     def simplices_containing(
@@ -143,9 +154,7 @@ def _import_rust_triangulation() -> _TriangulationClass:
         )
     from adaptive_triangulation import Triangulation
 
-    # The Rust stubs omit the neighbor-query methods and the None overload
-    # of get_vertices; the extension implements all of them.
-    return cast(_TriangulationClass, Triangulation)
+    return Triangulation
 
 
 def _select_backend() -> str:
@@ -233,8 +242,8 @@ else:
     )
 
 if TYPE_CHECKING:
-    # Both implementations expose the Python class's core interface.
-    from adaptive.learner.triangulation import Triangulation as Triangulation
+    # The runtime binding is one of two concrete classes, not the protocol.
+    Triangulation: _TriangulationClass
 elif TRIANGULATION_BACKEND == "rust":
     from adaptive_triangulation import Triangulation
 
@@ -253,6 +262,7 @@ else:
 __all__ = [
     "TRIANGULATION_BACKEND",
     "Triangulation",
+    "TriangulationProtocol",
     "resolve_triangulation_class",
     "circumsphere",
     "fast_2d_circumcircle",
