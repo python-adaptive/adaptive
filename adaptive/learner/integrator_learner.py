@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from math import sqrt
 from operator import attrgetter
-from typing import TYPE_CHECKING, Any, Protocol, Self, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
 
 import cloudpickle
 import numpy as np
@@ -15,7 +15,7 @@ from scipy.linalg import norm
 from sortedcontainers import SortedSet
 
 from adaptive.learner import integrator_coeffs as coeff
-from adaptive.learner.base_learner import BaseLearner
+from adaptive.learner.base_learner import BaseLearner, _LearningFunction
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import assign_defaults, cache_latest, restore
 
@@ -34,6 +34,8 @@ if TYPE_CHECKING:
         def __iter__(self) -> Iterator[_Interval]: ...
         def add(self, value: _Interval, /) -> None: ...
         def update(self, values: Iterable[_Interval], /) -> None: ...
+else:
+    Path = Any
 
 
 def _downdate(
@@ -369,7 +371,7 @@ class IntegratorLearner(BaseLearner):
 
     def __init__(
         self,
-        function: Callable[[float], float],
+        function: _LearningFunction[float, float],
         bounds: tuple[float, float],
         tol: float,
     ) -> None:
@@ -422,16 +424,18 @@ class IntegratorLearner(BaseLearner):
         self.add_ival(ival)
         self.first_ival = ival
 
-    def new(self) -> Self:
+    def new(self) -> IntegratorLearner:
         """Create a copy without the data."""
-        return cast(Self, IntegratorLearner(self.function, self.bounds, self.tol))
+        return IntegratorLearner(self.function, self.bounds, self.tol)
 
     @property
     def approximating_intervals(self) -> set[_Interval]:
         assert self.first_ival.done_leaves is not None
         return self.first_ival.done_leaves
 
-    def tell(self, point: float, value: float) -> None:
+    def tell(
+        self, point: float, value: float
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         if point not in self.x_mapping:
             raise ValueError(f"Point {point} doesn't belong to any interval")
         self.data[point] = value
@@ -561,7 +565,7 @@ class IntegratorLearner(BaseLearner):
         return self._stack
 
     @property
-    def npoints(self) -> int:
+    def npoints(self) -> int:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         """Number of evaluated points."""
         return len(self.data)
 
@@ -606,7 +610,7 @@ class IntegratorLearner(BaseLearner):
         """Data as NumPy array of size (npoints, 2)."""
         return np.array(sorted(self.data.items()))
 
-    def to_dataframe(
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -646,7 +650,7 @@ class IntegratorLearner(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,

@@ -3,22 +3,24 @@ from __future__ import annotations
 import math
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from math import hypot
-from typing import TYPE_CHECKING, Any, Self, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 import numpy as np
 import scipy.stats
 from numpy.typing import NDArray
 
+from adaptive.learner.base_learner import _LearningFunction
 from adaptive.learner.learner1D import (
     Interval,
-    IntervalLoss,
     ItemSortedDict,
     Learner1D,
     SortedDict,
+    _Bounds,
     _get_intervals,
+    _IntervalLossCallback,
     _SampleData,
     _StoredData,
 )
@@ -34,11 +36,12 @@ except ModuleNotFoundError:
     with_pandas = False
 
 if TYPE_CHECKING:
-    import holoviews
+    from holoviews.core import Overlay
+else:
+    Overlay = Any
 
 Point: TypeAlias = tuple[int, float]
 Points: TypeAlias = list[Point]
-ScalarIntervalLoss: TypeAlias = Callable[[Sequence[float], Sequence[float]], float]
 
 __all__: list[str] = ["AverageLearner1D"]
 
@@ -89,15 +92,15 @@ class AverageLearner1D(Learner1D):
     # The public sampling interface uses (seed, x) rather than x, while
     # the inherited interval calculations still use the real coordinate x.
     if TYPE_CHECKING:
-        function: Callable[[Point], float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+        function: _LearningFunction[Point, float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
         pending_points: set[Point]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
         data: dict[float, float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
 
     def __init__(
         self,
-        function: Callable[[Point], float],
-        bounds: tuple[float, float],
-        loss_per_interval: ScalarIntervalLoss | None = None,
+        function: _LearningFunction[Point, float],
+        bounds: _Bounds,
+        loss_per_interval: _IntervalLossCallback | None = None,
         delta: float = 0.2,
         alpha: float = 0.005,
         neighbor_sampling: float = 0.3,
@@ -119,9 +122,9 @@ class AverageLearner1D(Learner1D):
         # The shared initializer only stores the function; the loss is
         # evaluated on scalar means, never on vector-valued observations.
         super().__init__(
-            cast("Callable[[float], float]", function),
+            cast("_LearningFunction[float, float]", function),
             bounds,
-            cast("IntervalLoss | None", loss_per_interval),
+            loss_per_interval,
         )
 
         self.delta = delta
@@ -149,21 +152,18 @@ class AverageLearner1D(Learner1D):
         # {xii: error[xii]/min(_distances[xi], _distances[xii], ...}
         self.rescaled_error = decreasing_dict()
 
-    def new(self) -> Self:
+    def new(self) -> AverageLearner1D:
         """Create a copy of `~adaptive.AverageLearner1D` without the data."""
-        return cast(
-            "Self",
-            AverageLearner1D(
-                self.function,
-                self.bounds,
-                self.loss_per_interval,
-                self.delta,
-                self.alpha,
-                self.neighbor_sampling,
-                self.min_samples,
-                self.max_samples,
-                self.min_error,
-            ),
+        return AverageLearner1D(
+            self.function,
+            self.bounds,
+            self.loss_per_interval,
+            self.delta,
+            self.alpha,
+            self.neighbor_sampling,
+            self.min_samples,
+            self.max_samples,
+            self.min_error,
         )
 
     @property
@@ -320,8 +320,8 @@ class AverageLearner1D(Learner1D):
         n_existing = self._number_samples.get(x, 0)
         points = [(seed + n_existing, x) for seed in range(n)]
         xl, xr = self.neighbors_combined[x]
-        loss_left = self.losses_combined.get((xl, x), float("inf"))
-        loss_right = self.losses_combined.get((x, xr), float("inf"))
+        loss_left = self.losses_combined.get(cast(Interval, (xl, x)), float("inf"))
+        loss_right = self.losses_combined.get(cast(Interval, (x, xr)), float("inf"))
         loss = (loss_left + loss_right) / 2
         if math.isinf(loss):
             loss_improvement = float("inf")
@@ -613,7 +613,7 @@ class AverageLearner1D(Learner1D):
             for x, samples in cast("_SampleData", data).items():
                 self.tell_many_at_point(x, samples)
 
-    def plot(self) -> holoviews.Overlay:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
+    def plot(self) -> Overlay:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         """Returns a plot of the evaluated data with error bars.
 
         This is only implemented for scalar functions, i.e., it requires ``vdim=1``.

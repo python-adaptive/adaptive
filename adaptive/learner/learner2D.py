@@ -6,7 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence, Sized
 from copy import copy
 from math import sqrt
-from typing import TYPE_CHECKING, Any, Protocol, Self, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
 
 import cloudpickle
 import numpy as np
@@ -15,7 +15,7 @@ from scipy import interpolate
 from scipy.interpolate import CloughTocher2DInterpolator, LinearNDInterpolator
 from scipy.spatial import Delaunay
 
-from adaptive.learner.base_learner import BaseLearner
+from adaptive.learner.base_learner import BaseLearner, _LearningFunction
 from adaptive.learner.triangulation_backend import simplex_volume_in_embedding
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import (
@@ -43,9 +43,7 @@ _Value: TypeAlias = (
     | Iterable[float]
     | NDArray[np.floating | np.integer]
 )
-_TriangleLoss: TypeAlias = Callable[
-    [LinearNDInterpolator], NDArray[np.float64] | list[float]
-]
+_TriangleLoss: TypeAlias = Callable[[Any], NDArray[np.floating] | list[float]]
 _State: TypeAlias = tuple[
     bytes,
     tuple[_Point, _Point],
@@ -76,6 +74,8 @@ if TYPE_CHECKING:
     class _HasMax(Protocol):
         def max(self) -> float: ...
 
+else:
+    HoloMap = Overlay = Any
 
 # Learner2D and helper functions.
 
@@ -489,8 +489,8 @@ class Learner2D(BaseLearner):
 
     def __init__(
         self,
-        function: Callable[[_Point], _Value],
-        bounds: Sequence[Sequence[float | np.floating | np.integer]],
+        function: _LearningFunction[_Point, _Value],
+        bounds: Sequence[Sequence[float | np.floating | np.integer]] | NDArray[Any],
         loss_per_triangle: _TriangleLoss | None = None,
     ) -> None:
         self.ndim = len(bounds)
@@ -516,8 +516,8 @@ class Learner2D(BaseLearner):
 
         self.stack_size = 10
 
-    def new(self) -> Self:
-        return cast(Self, Learner2D(self.function, self.bounds, self.loss_per_triangle))
+    def new(self) -> Learner2D:
+        return Learner2D(self.function, self.bounds, self.loss_per_triangle)
 
     @property
     def xy_scale(self) -> NDArray[np.float64]:
@@ -535,7 +535,7 @@ class Learner2D(BaseLearner):
             [(x, y, *np.atleast_1d(z)) for (x, y), z in sorted(self.data.items())]
         )
 
-    def to_dataframe(
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -581,7 +581,7 @@ class Learner2D(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -626,7 +626,7 @@ class Learner2D(BaseLearner):
         return np.asarray(points, dtype=float) * self.xy_scale + self.xy_mean
 
     @property
-    def npoints(self) -> int:
+    def npoints(self) -> int:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         """Number of evaluated points."""
         return len(self.data)
 
@@ -782,7 +782,9 @@ class Learner2D(BaseLearner):
         (xmin, xmax), (ymin, ymax) = self.bounds
         return xmin <= x <= xmax and ymin <= y <= ymax
 
-    def tell(self, point: _PointInput, value: _Value) -> None:
+    def tell(
+        self, point: _PointInput, value: _Value
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         xy = cast(_Point, tuple(point))
         self.data[xy] = value
         if not self.inside_bounds(xy):
@@ -792,7 +794,9 @@ class Learner2D(BaseLearner):
         self._ip_combined = None
         self._stack.pop(xy, None)
 
-    def tell_pending(self, point: _PointInput) -> None:
+    def tell_pending(
+        self, point: _PointInput
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         xy = cast(_Point, tuple(point))
         if not self.inside_bounds(xy):
             return

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from copy import copy
-from typing import TYPE_CHECKING, Any, Self, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 import cloudpickle
 import numpy as np
@@ -15,7 +16,7 @@ from adaptive.utils import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, MutableSet, Sequence
+    from collections.abc import MutableSet
 
 try:
     import pandas
@@ -101,9 +102,9 @@ class SequenceLearner(BaseLearner):
         self.data = SortedDict()
         self.pending_points = set()
 
-    def new(self) -> Self:
+    def new(self) -> SequenceLearner:
         """Return a new `~adaptive.SequenceLearner` without the data."""
-        return cast(Self, SequenceLearner(self._original_function, self.sequence))
+        return SequenceLearner(self._original_function, self.sequence)
 
     def ask(
         self, n: int, tell_pending: bool = True
@@ -138,13 +139,17 @@ class SequenceLearner(BaseLearner):
             self._to_do_indices.add(i)
         self.pending_points = set()
 
-    def tell(self, point: PointType, value: Any) -> None:
+    def tell(
+        self, point: PointType, value: Any
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         index, _ = point
         self.data[index] = value
         self.pending_points.discard(index)
         self._to_do_indices.discard(index)
 
-    def tell_pending(self, point: PointType) -> None:
+    def tell_pending(
+        self, point: PointType
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         index, _ = point
         self.pending_points.add(index)
         self._to_do_indices.discard(index)
@@ -159,10 +164,10 @@ class SequenceLearner(BaseLearner):
         return list(self.data.values())
 
     @property
-    def npoints(self) -> int:
+    def npoints(self) -> int:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         return len(self.data)
 
-    def to_dataframe(
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -224,7 +229,7 @@ class SequenceLearner(BaseLearner):
             assign_defaults(self._original_function, df, function_prefix)
         return df
 
-    def load_dataframe(
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,

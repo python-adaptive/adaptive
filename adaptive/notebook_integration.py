@@ -5,26 +5,26 @@ import datetime
 import importlib
 import random
 import warnings
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from contextlib import suppress
 from types import ModuleType
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
+
+import adaptive
+from adaptive.learner.base_learner import LearnerType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Iterator, Mapping
     from typing import Protocol
 
-    import holoviews
-    import ipywidgets
-
-    from adaptive.learner.base_learner import LearnerType
-    from adaptive.runner import AsyncRunner
+    from holoviews import DynamicMap, Element
+    from ipywidgets import HTML
 
     # IPython supplies this as a builtin; it is absent outside IPython.
     get_ipython: Callable[[], object]
 
     class _Plottable(Protocol):
-        def plot(self) -> holoviews.Element: ...
+        def plot(self) -> Element: ...
 
     class _HasSamples(Protocol):
         @property
@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     class _HasLossCache(Protocol):
         @property
         def _cache(self) -> Mapping[str, float]: ...
+
+else:
+    DynamicMap = Element = HTML = Any
 
 
 _holoviews_enabled = False
@@ -119,13 +122,13 @@ active_plotting_tasks: dict[Hashable, asyncio.Task[None]] = {}
 
 
 def live_plot(
-    runner: AsyncRunner[LearnerType],
+    runner: adaptive.AsyncRunner[LearnerType],
     *,
-    plotter: Callable[[LearnerType], holoviews.Element] | None = None,
+    plotter: Callable[[LearnerType], Element] | None = None,
     update_interval: float = 2,
     name: Hashable = None,
     normalize: bool = True,
-) -> holoviews.DynamicMap:
+) -> DynamicMap:
     """Live plotting of the learner's data.
 
     Parameters
@@ -160,7 +163,7 @@ def live_plot(
     if name in active_plotting_tasks:
         active_plotting_tasks[name].cancel()
 
-    def plot_generator() -> Iterator[holoviews.Element]:
+    def plot_generator() -> Iterator[Element]:
         while True:
             if not plotter:
                 yield cast("_Plottable", runner.learner).plot()
@@ -209,7 +212,7 @@ def live_plot(
     return dm
 
 
-def should_update(status: ipywidgets.HTML) -> bool:
+def should_update(status: HTML) -> bool:
     try:
         # Get the length of the write buffer size
         buffer_size = len(status.comm.kernel.iopub_thread._events)
@@ -228,7 +231,7 @@ def should_update(status: ipywidgets.HTML) -> bool:
 
 
 def live_info(
-    runner: AsyncRunner[LearnerType], *, update_interval: float = 0.5
+    runner: adaptive.AsyncRunner[LearnerType], *, update_interval: float = 0.5
 ) -> None:
     """Display live information about the runner.
 
@@ -275,7 +278,7 @@ def _table_row(i: int, key: str, value: object) -> str:
     return f'<tr><th style="{style}">{key}</th><th style="{style}">{value}</th></tr>'
 
 
-def _info_html(runner: AsyncRunner[LearnerType]) -> str:
+def _info_html(runner: adaptive.AsyncRunner[LearnerType]) -> str:
     status = runner.status()
 
     color = {

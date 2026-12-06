@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeAlias, TypeVar, cast
 
 import cloudpickle
 
@@ -81,6 +81,9 @@ def uses_nth_neighbors(
 
 
 DataType = dict[Any, Any]
+_Input = TypeVar("_Input")
+_Output = TypeVar("_Output")
+_LearningFunction: TypeAlias = Callable[[_Input], _Output | Awaitable[_Output]]
 
 
 class BaseLearner(abc.ABC):
@@ -106,49 +109,28 @@ class BaseLearner(abc.ABC):
 
     function: Callable[..., Any]
 
-    if TYPE_CHECKING:
-        # Subclasses can expose these through attributes or read-only properties.
-        # Keep runtime attribute-based subclasses working, too.
-        @property
-        def data(self) -> DataType: ...
+    data: Any
+    pending_points: set[Any]
+    npoints: int
 
-        @property
-        def pending_points(self) -> set[Any]: ...
+    def tell(self, x: Any, y: Any) -> None:
+        """Tell the learner about a single value.
 
-        @property
-        @abc.abstractmethod
-        def npoints(self) -> int: ...
+        Parameters
+        ----------
+        x : A value from the function domain
+        y : A value from the function image
+        """
+        self.tell_many([x], [y])
 
-        # Subclasses need not use these parameter names. Keep accepting the
-        # historical keywords at runtime on the base implementation.
-        def tell(self, x: Any, y: Any, /) -> None: ...
+    @abc.abstractmethod
+    def tell_pending(self, x: Any) -> None:
+        """Tell the learner that 'x' has been requested such
+        that it's not suggested again."""
 
-        @abc.abstractmethod
-        def tell_pending(self, x: Any, /) -> None: ...
-
-        @abc.abstractmethod
-        def _set_data(self, data: Any, /) -> None: ...
-
-    else:
-
-        def tell(self, x: Any, y: Any) -> None:
-            """Tell the learner about a single value.
-
-            Parameters
-            ----------
-            x : A value from the function domain
-            y : A value from the function image
-            """
-            self.tell_many([x], [y])
-
-        @abc.abstractmethod
-        def tell_pending(self, x: Any) -> None:
-            """Tell the learner that 'x' has been requested such
-            that it's not suggested again."""
-
-        @abc.abstractmethod
-        def _set_data(self, data: Any) -> None:
-            pass
+    @abc.abstractmethod
+    def _set_data(self, data: Any) -> None:
+        pass
 
     def tell_many(self, xs: Any, ys: Any) -> None:
         """Tell the learner about some values.
@@ -196,7 +178,7 @@ class BaseLearner(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def new(self) -> Self:
+    def new(self) -> BaseLearner:
         """Return a new learner with the same function and parameters."""
         pass
 
@@ -239,59 +221,47 @@ class BaseLearner(abc.ABC):
             data = load(fname, compress)
             self._set_data(data)
 
-    if TYPE_CHECKING:
-        # Each learner defines its own dataframe options and argument order.
-        @abc.abstractmethod
-        def to_dataframe(self, *args: Any, **kwargs: Any) -> pandas.DataFrame: ...
+    @abc.abstractmethod
+    def to_dataframe(
+        self,
+        with_default_function_args: bool = True,
+        function_prefix: str = "function.",
+        **kwargs: Any,
+    ) -> pandas.DataFrame:
+        """Return the data as a `pandas.DataFrame`.
 
-        @abc.abstractmethod
-        def load_dataframe(
-            self, df: pandas.DataFrame, *args: Any, **kwargs: Any
-        ) -> None: ...
+        Parameters
+        ----------
+        with_default_function_args : bool, optional
+            Include the ``learner.function``'s default arguments as a
+            column, by default True
+        function_prefix : str, optional
+            Prefix to the ``learner.function``'s default arguments' names,
+            by default "function."
+        x_name : str, optional
+            Name of the input value, by default "x"
+        y_name : str, optional
+            Name of the output value, by default "y"
 
-    else:
+        Returns
+        -------
+        pandas.DataFrame
+        """
 
-        @abc.abstractmethod
-        def to_dataframe(
-            self,
-            with_default_function_args: bool = True,
-            function_prefix: str = "function.",
-            **kwargs: Any,
-        ) -> pandas.DataFrame:
-            """Return the data as a `pandas.DataFrame`.
+    @abc.abstractmethod
+    def load_dataframe(
+        self,
+        df: pandas.DataFrame,
+        with_default_function_args: bool = True,
+        function_prefix: str = "function.",
+        **kwargs: Any,
+    ) -> None:
+        """Load data from a `pandas.DataFrame`.
 
-            Parameters
-            ----------
-            with_default_function_args : bool, optional
-                Include the ``learner.function``'s default arguments as a
-                column, by default True
-            function_prefix : str, optional
-                Prefix to the ``learner.function``'s default arguments' names,
-                by default "function."
-            x_name : str, optional
-                Name of the input value, by default "x"
-            y_name : str, optional
-                Name of the output value, by default "y"
-
-            Returns
-            -------
-            pandas.DataFrame
-            """
-
-        @abc.abstractmethod
-        def load_dataframe(
-            self,
-            df: pandas.DataFrame,
-            with_default_function_args: bool = True,
-            function_prefix: str = "function.",
-            **kwargs: Any,
-        ) -> None:
-            """Load data from a `pandas.DataFrame`.
-
-            If ``with_default_function_args`` is True, then ``learner.function``'s
-            default arguments are set (using `functools.partial`) from the values
-            in the `pandas.DataFrame`.
-            """
+        If ``with_default_function_args`` is True, then ``learner.function``'s
+        default arguments are set (using `functools.partial`) from the values
+        in the `pandas.DataFrame`.
+        """
 
     def __getstate__(self) -> Any:
         return cloudpickle.dumps(self.__dict__)

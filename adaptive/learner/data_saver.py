@@ -3,13 +3,11 @@ from __future__ import annotations
 import functools
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Generic, Self, cast
+from os import PathLike
+from typing import Any, Generic
 
 from adaptive.learner.base_learner import BaseLearner, LearnerType
 from adaptive.utils import copy_docstring_from
-
-if TYPE_CHECKING:
-    from os import PathLike
 
 try:
     import pandas
@@ -44,20 +42,15 @@ class DataSaver(BaseLearner, Generic[LearnerType]):
     >>> learner = DataSaver(_learner, arg_picker=itemgetter('y'))
     """
 
-    if TYPE_CHECKING:
-        # This attribute is read from the wrapped learner via __getattr__.
-        @property
-        def npoints(self) -> int: ...
-
     def __init__(self, learner: LearnerType, arg_picker: Callable[[Any], Any]) -> None:
         self.learner = learner
         self.extra_data: OrderedDict[Any, Any] = OrderedDict()
         self.function = learner.function
         self.arg_picker = arg_picker
 
-    def new(self) -> Self:
+    def new(self) -> DataSaver[BaseLearner]:
         """Return a new `DataSaver` with the same `arg_picker` and `learner`."""
-        return cast(Self, DataSaver(self.learner.new(), self.arg_picker))
+        return DataSaver(self.learner.new(), self.arg_picker)
 
     @copy_docstring_from(BaseLearner.ask)
     def ask(self, *args: Any, **kwargs: Any) -> tuple[list[Any], list[float]]:
@@ -75,7 +68,9 @@ class DataSaver(BaseLearner, Generic[LearnerType]):
         return getattr(self.learner, attr)
 
     @copy_docstring_from(BaseLearner.tell)
-    def tell(self, x: Any, result: Any) -> None:
+    def tell(
+        self, x: Any, result: Any
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         y = self.arg_picker(result)
         self.extra_data[x] = result
         self.learner.tell(x, y)

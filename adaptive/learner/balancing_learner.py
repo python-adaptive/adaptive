@@ -6,14 +6,14 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from functools import partial
 from operator import itemgetter
-from typing import TYPE_CHECKING, Any, Generic, Literal, Self, TypeAlias, cast
+from os import PathLike
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeAlias, cast
 
 from adaptive.learner.base_learner import BaseLearner, LearnerType
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import cache_latest, named_product, restore
 
 if TYPE_CHECKING:
-    from os import PathLike
     from typing import Protocol, SupportsIndex
 
     from holoviews.core import Dimensioned, DynamicMap, HoloMap
@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
     class _Plottable(Protocol):
         def plot(self) -> Dimensioned: ...
+
+else:
+    # Plotting remains optional, including when resolving the annotations.
+    Dimensioned = DynamicMap = HoloMap = Any
 
 
 try:
@@ -45,8 +49,7 @@ _Point: TypeAlias = tuple[int, Any]
 _NamedDimensions: TypeAlias = tuple[Sequence[str], Iterable[tuple[Any, ...]]]
 CDIMS_TYPE: TypeAlias = Sequence[dict[str, Any]] | _NamedDimensions | None
 
-if TYPE_CHECKING:
-    _Filename: TypeAlias = str | PathLike[str]
+_Filename: TypeAlias = str | PathLike[str]
 
 
 class BalancingLearner(BaseLearner, Generic[LearnerType]):
@@ -124,33 +127,30 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
 
         self.strategy: STRATEGY_TYPE = strategy
 
-    def new(self) -> Self:
+    def new(self) -> BalancingLearner[BaseLearner]:
         """Create a new `BalancingLearner` with the same parameters."""
-        return cast(
-            Self,
-            BalancingLearner(
-                [learner.new() for learner in self.learners],
-                cdims=self._cdims_default,
-                strategy=self.strategy,
-            ),
+        return BalancingLearner(
+            [learner.new() for learner in self.learners],
+            cdims=self._cdims_default,
+            strategy=self.strategy,
         )
 
     @property
-    def data(self) -> dict[_Point, Any]:
+    def data(self) -> dict[_Point, Any]:  # ty: ignore[incompatible-property-override]
         data = {}
         for i, lrn in enumerate(self.learners):
             data.update({(i, p): v for p, v in lrn.data.items()})
         return data
 
     @property
-    def pending_points(self) -> set[_Point]:
+    def pending_points(self) -> set[_Point]:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         pending_points: set[_Point] = set()
         for i, lrn in enumerate(self.learners):
             pending_points.update({(i, p) for p in lrn.pending_points})
         return pending_points
 
     @property
-    def npoints(self) -> int:
+    def npoints(self) -> int:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         return sum(lrn.npoints for lrn in self.learners)
 
     @property
@@ -497,7 +497,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
             learners.append(learner)
         return cls(learners, cdims=arguments)
 
-    def to_dataframe(
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self, index_name: str = "learner_index", **kwargs: Any
     ) -> pandas.DataFrame:
         """Return the data as a concatenated `pandas.DataFrame` from child learners.
@@ -531,7 +531,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         df = pandas.concat(dfs, axis=0, ignore_index=True)
         return df
 
-    def load_dataframe(
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self, df: pandas.DataFrame, index_name: str = "learner_index", **kwargs: Any
     ) -> None:
         """Load the data from a `pandas.DataFrame` into the child learners.

@@ -11,15 +11,16 @@ from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, 
 from contextlib import contextmanager
 from functools import wraps
 from itertools import product
+from os import PathLike
 from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast
 
 import cloudpickle
 
 if TYPE_CHECKING:
-    from os import PathLike
-
-    import pandas
     from dask.distributed import Client as AsyncDaskClient
+    from pandas import DataFrame
+else:
+    AsyncDaskClient = DataFrame = Any
 
 
 P = ParamSpec("P")
@@ -61,14 +62,15 @@ def cache_latest(f: Callable[P, T]) -> Callable[P, T]:
     """Cache the latest return value of the function and add it
     as 'self._cache[f.__name__]'."""
 
+    name = cast(_HasName, f).__name__
+
     @functools.wraps(f)
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
-        self = cast(_HasCache, args[0])
+    def wrapper(*args: Any, **kwargs: Any) -> T:
+        self: _HasCache = args[0]
         if not hasattr(self, "_cache"):
             self._cache = {}
-        named = cast(_HasName, f)
-        self._cache[named.__name__] = f(*args, **kwargs)
-        return self._cache[named.__name__]
+        self._cache[name] = f(*args, **kwargs)
+        return self._cache[name]
 
     return wrapper
 
@@ -133,7 +135,7 @@ def _default_parameters(
 
 def assign_defaults(
     function: Callable[..., Any],
-    df: pandas.DataFrame,
+    df: DataFrame,
     function_prefix: str = "function.",
 ) -> None:
     defaults = _default_parameters(function, function_prefix)
@@ -142,7 +144,7 @@ def assign_defaults(
 
 
 def partial_function_from_dataframe(
-    function: Callable[..., T], df: pandas.DataFrame, function_prefix: str = "function."
+    function: Callable[..., T], df: DataFrame, function_prefix: str = "function."
 ) -> Callable[..., T]:
     if function_prefix == "":
         raise ValueError(

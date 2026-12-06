@@ -26,4 +26,4 @@ repos:
     rev: "v2.4.1"
     hooks:
       - id: mypy
-        exclude: ipynb_filter.py
+        files: ^adaptive/

@@ -12,7 +12,6 @@ from typing import (
     Any,
     Literal,
     Protocol,
-    Self,
     SupportsFloat,
     TypeAlias,
     TypeVar,
@@ -25,7 +24,11 @@ import scipy.spatial
 from scipy import interpolate
 from sortedcontainers import SortedKeyList
 
-from adaptive.learner.base_learner import BaseLearner, uses_nth_neighbors
+from adaptive.learner.base_learner import (
+    BaseLearner,
+    _LearningFunction,
+    uses_nth_neighbors,
+)
 from adaptive.learner.triangulation import (
     _Point,
     _PointLike,
@@ -58,6 +61,8 @@ if TYPE_CHECKING:
     from holoviews.core import Overlay
     from holoviews.element import Image, Path
     from plotly.graph_objects import Figure, Mesh3d
+else:
+    Overlay = Image = Path = Figure = Mesh3d = Any
 
 try:
     import pandas
@@ -75,7 +80,12 @@ _Loss: TypeAlias = Callable[[_Array, _Array, float], SupportsFloat]
 _NeighborLoss: TypeAlias = Callable[
     [_Array, _Array, float, list[_Array | None], list[_Value | None]], SupportsFloat
 ]
-_Bounds: TypeAlias = Sequence[Sequence[float]] | scipy.spatial.ConvexHull
+# The user can specialize the simplex and neighbor types for their function.
+_SimplexLossCallback: TypeAlias = (
+    Callable[[Any, Any, float], SupportsFloat]
+    | Callable[[Any, Any, float, Any, Any], SupportsFloat]
+)
+_Bounds: TypeAlias = Sequence[Sequence[float]] | _Array | scipy.spatial.ConvexHull
 _QueueItem: TypeAlias = tuple[float, _Simplex, _Simplex | None]
 _T = TypeVar("_T")
 
@@ -419,9 +429,9 @@ class LearnerND(BaseLearner):
 
     def __init__(
         self,
-        func: Callable[[_Point], _Value],
+        func: _LearningFunction[_Point, _Value],
         bounds: _Bounds,
-        loss_per_simplex: _Loss | _NeighborLoss | None = None,
+        loss_per_simplex: _SimplexLossCallback | None = None,
         *,
         anisotropic: bool = False,
         triangulation_backend: str | _TriangulationClass = "auto",
@@ -473,7 +483,7 @@ class LearnerND(BaseLearner):
                 f"LearnerND only supports dim >= 2 (got ndim={self.ndim})."
             )
 
-        self.function: Callable[[_Point], _Value] = func
+        self.function: _LearningFunction[_Point, _Value] = func
         self._tri: TriangulationProtocol | None = None
         self._losses: dict[_Simplex, float] = {}
 
@@ -513,21 +523,18 @@ class LearnerND(BaseLearner):
             key=_simplex_evaluation_priority
         )
 
-    def new(self) -> Self:
+    def new(self) -> LearnerND:
         """Create a new learner with the same function and bounds."""
-        return cast(
-            "Self",
-            LearnerND(
-                self.function,
-                self.bounds,
-                self.loss_per_simplex,
-                anisotropic=self.anisotropic,
-                triangulation_backend=self._triangulation_class,
-            ),
+        return LearnerND(
+            self.function,
+            self.bounds,
+            self.loss_per_simplex,
+            anisotropic=self.anisotropic,
+            triangulation_backend=self._triangulation_class,
         )
 
     @property
-    def npoints(self) -> int:
+    def npoints(self) -> int:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         """Number of evaluated points."""
         return len(self.data)
 
@@ -558,7 +565,7 @@ class LearnerND(BaseLearner):
             return ("x", "y", "z")[: self.ndim]
         return tuple(f"x{i}" for i in range(self.ndim))
 
-    def to_dataframe(
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -608,7 +615,7 @@ class LearnerND(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -683,7 +690,9 @@ class LearnerND(BaseLearner):
         """Get the points from `data` as a numpy array."""
         return np.array(list(self.data.keys()), dtype=float)
 
-    def tell(self, point: Iterable[float], value: _Value | None) -> None:
+    def tell(
+        self, point: Iterable[float], value: _Value | None
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         point = tuple(point)
         if point in self.data:
             return  # we already know about the point
@@ -765,7 +774,7 @@ class LearnerND(BaseLearner):
                 (mn - eps) <= p <= (mx + eps) for p, (mn, mx) in zip(point, self._bbox)
             )
 
-    def tell_pending(
+    def tell_pending(  # ty: ignore[lost-keyword-for-regular-parameter]
         self, point: Iterable[float], *, simplex: _Simplex | None = None
     ) -> None:
         point = tuple(point)
@@ -1558,6 +1567,8 @@ class LearnerND(BaseLearner):
     def _get_data(self) -> dict[str, Any]:
         return deepcopy(self.__dict__)
 
-    def _set_data(self, state: Mapping[str, Any]) -> None:
+    def _set_data(
+        self, state: Mapping[str, Any]
+    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         for k, v in state.items():
             setattr(self, k, v)

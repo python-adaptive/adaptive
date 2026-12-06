@@ -5,13 +5,17 @@ import itertools
 import math
 from collections.abc import Callable, Mapping, Sequence
 from copy import copy, deepcopy
-from typing import TYPE_CHECKING, Any, Self, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar, cast
 
 import cloudpickle
 import numpy as np
 from numpy.typing import NDArray
 
-from adaptive.learner.base_learner import BaseLearner, uses_nth_neighbors
+from adaptive.learner.base_learner import (
+    BaseLearner,
+    _LearningFunction,
+    uses_nth_neighbors,
+)
 from adaptive.learner.learnerND import volume
 from adaptive.learner.triangulation_backend import simplex_volume_in_embedding
 from adaptive.notebook_integration import ensure_holoviews
@@ -34,46 +38,19 @@ _Key = TypeVar("_Key")
 _Value = TypeVar("_Value")
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, KeysView, MutableMapping
-    from typing import overload
+    from collections.abc import KeysView
 
-    import holoviews
-
-    _Default = TypeVar("_Default")
+    from holoviews.core import Overlay
 
     # The sorted mapping libraries are not typed. Their classes extend dict,
     # but keys() also supports indexing and slicing in sorted order.
     class _SortedKeys(KeysView[_Key], Sequence[_Key]): ...
 
-    class SortedDict(MutableMapping[_Key, _Value]):
-        def __init__(self, mapping: Mapping[_Key, _Value] = ...) -> None: ...
-        def __getitem__(self, key: _Key) -> _Value: ...
-        def __setitem__(self, key: _Key, value: _Value) -> None: ...
-        def __delitem__(self, key: _Key) -> None: ...
-        def __len__(self) -> int: ...
-        def __iter__(self) -> Iterator[_Key]: ...
-        def __reversed__(self) -> Iterator[_Key]: ...
-        def keys(self) -> _SortedKeys[_Key]: ...
+    class SortedDict(dict[_Key, _Value]):
+        def keys(self) -> _SortedKeys[_Key]: ...  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         def bisect_left(self, key: _Key) -> int: ...
         def index(self, key: _Key) -> int: ...
         def peekitem(self, index: int = -1) -> tuple[_Key, _Value]: ...
-
-        # Lookups can safely miss, including for absent neighbor sentinels.
-        @overload
-        def get(self, key: object, default: None = None, /) -> _Value | None: ...
-        @overload
-        def get(self, key: object, default: _Value, /) -> _Value: ...
-        @overload
-        def get(self, key: object, default: _Default, /) -> _Value | _Default: ...
-        def get(self, key: object, default: object = None, /) -> object: ...
-
-        @overload
-        def pop(self, key: _Key, /) -> _Value: ...
-        @overload
-        def pop(self, key: object, default: _Value, /) -> _Value: ...
-        @overload
-        def pop(self, key: object, default: _Default, /) -> _Value | _Default: ...
-        def pop(self, key: object, default: object = ..., /) -> object: ...
 
     class ItemSortedDict(SortedDict[_Key, _Value]):
         def __init__(
@@ -82,6 +59,8 @@ if TYPE_CHECKING:
             mapping: Mapping[_Key, _Value] = ...,
         ) -> None: ...
 else:
+    Overlay = Any
+
     from sortedcollections.recipes import ItemSortedDict
     from sortedcontainers.sorteddict import SortedDict
 
@@ -93,6 +72,10 @@ NeighborsType: TypeAlias = SortedDict[float, list[float | None]]
 _ScaledValue: TypeAlias = float | NDArray[Any]
 # The bulk tell path can store user-supplied sequences without conversion.
 Value: TypeAlias = _ScaledValue | Sequence[float]
+_Bounds: TypeAlias = Sequence[float] | NDArray[Any]
+# Callers may specialize the tuples for their configured neighbor count and
+# scalar or vector output; the learner does not know either statically.
+_IntervalLossCallback: TypeAlias = Callable[[Any, Any], float]
 IntervalLoss: TypeAlias = Callable[[Sequence[float], Sequence[_ScaledValue]], float]
 NeighborLoss: TypeAlias = Callable[
     [Sequence[float | None], Sequence[_ScaledValue | None]], float
@@ -104,7 +87,7 @@ _StoredData: TypeAlias = Mapping[float, Value] | _SampleData
 _PickleState: TypeAlias = tuple[
     bytes,
     tuple[float, ...],
-    IntervalLoss,
+    _IntervalLossCallback,
     dict[Interval, float],
     dict[Interval, float],
     _StoredData,
@@ -333,14 +316,16 @@ class Learner1D(BaseLearner):
 
     def __init__(
         self,
-        function: Callable[[float], Value],
-        bounds: tuple[float, float],
-        loss_per_interval: IntervalLoss | None = None,
+        function: _LearningFunction[float, Value],
+        bounds: _Bounds,
+        loss_per_interval: _IntervalLossCallback | None = None,
     ) -> None:
-        self.function: Callable[[float], Value] = function
+        self.function: _LearningFunction[float, Value] = function
         self.nth_neighbors: int = getattr(loss_per_interval, "nth_neighbors", 0)
 
-        self.loss_per_interval: IntervalLoss = loss_per_interval or default_loss
+        self.loss_per_interval: _IntervalLossCallback = (
+            loss_per_interval or default_loss
+        )
 
         # When the scale changes by a factor 2, the losses are
         # recomputed. This is tunable such that we can test
@@ -376,11 +361,9 @@ class Learner1D(BaseLearner):
 
         self._vdim: int | None = None
 
-    def new(self) -> Self:
+    def new(self) -> Learner1D:
         """Create a copy of `~adaptive.Learner1D` without the data."""
-        return cast(
-            "Self", Learner1D(self.function, self.bounds, self.loss_per_interval)
-        )
+        return Learner1D(self.function, self.bounds, self.loss_per_interval)
 
     @property
     def vdim(self) -> int:
@@ -408,7 +391,7 @@ class Learner1D(BaseLearner):
         """
         return np.array([(x, *np.atleast_1d(y)) for x, y in sorted(self.data.items())])
 
-    def to_dataframe(
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -450,7 +433,7 @@ class Learner1D(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -488,7 +471,7 @@ class Learner1D(BaseLearner):
             )
 
     @property
-    def npoints(self) -> int:
+    def npoints(self) -> int:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         """Number of evaluated points."""
         return len(self.data)
 
@@ -577,7 +560,7 @@ class Learner1D(BaseLearner):
         a, b = self._find_neighbors(x, self.neighbors_combined)
 
         # (a, b) is splitted into (a, x) and (x, b) so if (a, b) exists
-        self.losses_combined.pop((a, b), None)
+        self.losses_combined.pop(cast(Interval, (a, b)), None)
 
         if real:
             # We need to update all interpolated losses in the interval
@@ -589,7 +572,7 @@ class Learner1D(BaseLearner):
 
             # Since 'x' is in between (x_left, x_right),
             # we get rid of the interval.
-            old_interval = (x_left, x_right)
+            old_interval = cast(Interval, (x_left, x_right))
             self.losses.pop(old_interval, None)
             self.losses_combined.pop(old_interval, None)
         elif x_left is not None and x_right is not None:
@@ -626,9 +609,11 @@ class Learner1D(BaseLearner):
         if x not in neighbors:  # The point is new
             x_left, x_right = self._find_neighbors(x, neighbors)
             neighbors[x] = [x_left, x_right]
-            left: list[float | None] = neighbors.get(x_left, [None, None])
+            left: list[float | None] = neighbors.get(cast(float, x_left), [None, None])
             left[1] = x
-            right: list[float | None] = neighbors.get(x_right, [None, None])
+            right: list[float | None] = neighbors.get(
+                cast(float, x_right), [None, None]
+            )
             right[0] = x
 
     def _update_scale(self, x: float, y: _ScaledValue) -> None:
@@ -884,7 +869,7 @@ class Learner1D(BaseLearner):
         loss = mapping[ival]
         return finite_loss(ival, loss, self._scale[0])
 
-    def plot(self, *, scatter_or_line: str = "scatter") -> holoviews.Overlay:
+    def plot(self, *, scatter_or_line: str = "scatter") -> Overlay:
         """Returns a plot of the evaluated data.
 
         Parameters
