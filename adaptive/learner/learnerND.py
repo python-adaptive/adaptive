@@ -986,6 +986,11 @@ class LearnerND(BaseLearner):
 
     @cache_latest
     def loss(self, real=True):
+        # Infinite until every bound point is evaluated, as in Learner1D and
+        # Learner2D: a parallel runner often gets interior points back first,
+        # and a finite loss would let its goal stop it without the bounds.
+        if not self.bounds_are_done:
+            return float("inf")
         # XXX: compute pending loss if real == False
         losses = self._losses if self.tri is not None else {}
         return max(losses.values()) if losses else float("inf")

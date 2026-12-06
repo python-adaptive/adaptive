@@ -144,3 +144,30 @@ def test_anisotropic_unequal_bounds():
 
     assert learner.npoints == 30
     assert all(learner.inside_bounds(p) for p in learner.data)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        [(-1, 1), (-1, 1)],
+        scipy.spatial.ConvexHull([(-1, -1), (1, -1), (0, 1)]),
+    ],
+)
+def test_inf_loss_while_bound_points_are_pending(bounds):
+    # As in Learner1D (#316): interior points that come back before the
+    # bound points must not give a finite loss, or a loss goal stops the
+    # runner without them.
+    learner = LearnerND(lambda xy: 0.0, bounds=bounds)
+    n_bounds = len(learner._bounds_points)
+    bound_points, _ = learner.ask(n_bounds)
+    for point in [(0, 0), (0.3, 0), (0, 0.3), (0.2, 0.2)]:
+        learner.tell(point, 0.0)
+    assert learner.loss() == np.inf
+    assert learner.loss(real=False) == np.inf
+
+    for point in bound_points[:-1]:
+        learner.tell(point, 0.0)
+    assert learner.loss() == np.inf
+
+    learner.tell(bound_points[-1], 0.0)
+    assert np.isfinite(learner.loss())
