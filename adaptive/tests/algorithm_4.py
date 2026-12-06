@@ -10,8 +10,6 @@ import numpy as np
 from numpy.testing import assert_allclose
 from scipy.linalg import inv, norm
 
-from adaptive.types import Real
-
 eps = np.spacing(1)
 
 
@@ -234,18 +232,18 @@ class DivergentIntegralError(ValueError):
 class _Interval:
     __slots__ = ["a", "b", "c", "fx", "igral", "err", "depth", "rdepth", "ndiv", "c00"]
 
-    a: Real
-    b: Real
+    a: float
+    b: float
     c: np.ndarray
     fx: np.ndarray
-    igral: Real
-    err: Real
+    igral: float
+    err: float
     depth: int
     rdepth: int
     ndiv: int
-    c00: Real
+    c00: float
 
-    def __init__(self, a: Real, b: Real, depth: int, rdepth: int) -> None:
+    def __init__(self, a: float, b: float, depth: int, rdepth: int) -> None:
         self.a = a
         self.b = b
         self.depth = depth
@@ -451,7 +449,7 @@ def f21(x: float | np.ndarray) -> float | np.ndarray:
 
 
 def f63(x: float | np.ndarray, alpha: float, beta: float) -> float | np.ndarray:
-    return abs(x - beta) ** alpha
+    return np.abs(x - beta) ** alpha
 
 
 def F63(x, alpha, beta):
@@ -459,7 +457,7 @@ def F63(x, alpha, beta):
 
 
 def fdiv(x: float | np.ndarray) -> float | np.ndarray:
-    return abs(x - 0.987654321) ** -1.1
+    return np.abs(x - 0.987654321) ** -1.1
 
 
 def f_one_with_nan(x):

@@ -345,7 +345,7 @@ class Triangulation:
         self.vertices = list(coords)
         self.simplices = set()
         # initialise empty set for each vertex
-        self.vertex_to_simplices = [set() for _ in coords]
+        self.vertex_to_simplices: list[set[tuple[int, ...]]] = [set() for _ in coords]
 
         # find a Delaunay triangulation to start with, then we will throw it
         # away and continue with our own algorithm
@@ -754,7 +754,7 @@ class FakeDelaunay(scipy.spatial.Delaunay):
         # now the hard part: finding the neighbours
         self.neighbors = -np.ones_like(self.simplices)  # set all to -1
 
-        faces_dict = {}
+        faces_dict: dict[tuple[int, ...], tuple[int, int]] = {}
         for n, simplex in enumerate(self.simplices):
             simplex = tuple(simplex)
             for i, _point in enumerate(simplex):

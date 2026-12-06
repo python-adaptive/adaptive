@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
+from os import PathLike
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import cloudpickle
@@ -10,10 +11,15 @@ import cloudpickle
 from adaptive.utils import load, save
 
 if TYPE_CHECKING:
-    import pandas
+    from pandas import DataFrame
+else:
+    DataFrame = Any
 
 
-def uses_nth_neighbors(n: int):
+LossFunction = TypeVar("LossFunction", bound=Callable[..., Any])
+
+
+def uses_nth_neighbors(n: int) -> Callable[[LossFunction], LossFunction]:
     """Decorator to specify how many neighboring intervals the loss function uses.
 
     Wraps loss functions to indicate that they expect intervals together
@@ -60,14 +66,11 @@ def uses_nth_neighbors(n: int):
     ...     return loss
     """
 
-    def _wrapped(loss_per_interval):
-        loss_per_interval.nth_neighbors = n
+    def _wrapped(loss_per_interval: LossFunction) -> LossFunction:
+        setattr(loss_per_interval, "nth_neighbors", n)  # noqa: B010
         return loss_per_interval
 
     return _wrapped
-
-
-DataType = dict[Any, Any]
 
 
 class BaseLearner(abc.ABC):
@@ -91,12 +94,12 @@ class BaseLearner(abc.ABC):
     and returns a holoviews plot.
     """
 
-    data: DataType
+    data: dict[Any, Any]
     npoints: int
-    pending_points: set
+    pending_points: set[Any]
     function: Callable[..., Any]
 
-    def tell(self, x, y):
+    def tell(self, x: Any, y: Any) -> None:
         """Tell the learner about a single value.
 
         Parameters
@@ -106,7 +109,7 @@ class BaseLearner(abc.ABC):
         """
         self.tell_many([x], [y])
 
-    def tell_many(self, xs, ys):
+    def tell_many(self, xs: Iterable[Any], ys: Iterable[Any]) -> None:
         """Tell the learner about some values.
 
         Parameters
@@ -118,16 +121,16 @@ class BaseLearner(abc.ABC):
             self.tell(x, y)
 
     @abc.abstractmethod
-    def tell_pending(self, x):
+    def tell_pending(self, x: Any) -> None:
         """Tell the learner that 'x' has been requested such
         that it's not suggested again."""
 
     @abc.abstractmethod
-    def remove_unfinished(self):
+    def remove_unfinished(self) -> None:
         """Remove uncomputed data from the learner."""
 
     @abc.abstractmethod
-    def loss(self, real=True):
+    def loss(self, real: bool = True) -> float:
         """Return the loss for the current state of the learner.
 
         Parameters
@@ -139,7 +142,7 @@ class BaseLearner(abc.ABC):
         """
 
     @abc.abstractmethod
-    def ask(self, n, tell_pending=True):
+    def ask(self, n: int, tell_pending: bool = True) -> tuple[list[Any], list[float]]:
         """Choose the next 'n' points to evaluate.
 
         Parameters
@@ -161,11 +164,11 @@ class BaseLearner(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def new(self):
+    def new(self) -> BaseLearner:
         """Return a new learner with the same function and parameters."""
         pass
 
-    def copy_from(self, other):
+    def copy_from(self, other: BaseLearner) -> None:
         """Copy over the data from another learner.
 
         Parameters
@@ -175,7 +178,7 @@ class BaseLearner(abc.ABC):
         """
         self._set_data(other._get_data())
 
-    def save(self, fname, compress=True):
+    def save(self, fname: str | PathLike[str], compress: bool = True) -> None:
         """Save the data of the learner into a pickle file.
 
         Parameters
@@ -189,7 +192,7 @@ class BaseLearner(abc.ABC):
         data = self._get_data()
         save(fname, data, compress)
 
-    def load(self, fname, compress=True):
+    def load(self, fname: str | PathLike[str], compress: bool = True) -> None:
         """Load the data of a learner from a pickle file.
 
         Parameters
@@ -204,13 +207,14 @@ class BaseLearner(abc.ABC):
             data = load(fname, compress)
             self._set_data(data)
 
+    # Column options differ across learners; keep each concrete signature.
     @abc.abstractmethod
     def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         **kwargs: Any,
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a `pandas.DataFrame`.
 
         Parameters
@@ -234,7 +238,7 @@ class BaseLearner(abc.ABC):
     @abc.abstractmethod
     def load_dataframe(
         self,
-        df: pandas.DataFrame,
+        df: DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         **kwargs: Any,

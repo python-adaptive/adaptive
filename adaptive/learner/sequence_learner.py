@@ -1,21 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from copy import copy
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import Any, TypeAlias
 
 import cloudpickle
 from sortedcontainers import SortedDict, SortedSet
 
-from adaptive.learner.base_learner import BaseLearner
-from adaptive.types import Int
+from adaptive.learner.base_learner import BaseLearner, DataFrame
 from adaptive.utils import (
     assign_defaults,
     cache_latest,
     partial_function_from_dataframe,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
 
 try:
     import pandas
@@ -26,7 +23,7 @@ except ModuleNotFoundError:
     with_pandas = False
 
 
-PointType: TypeAlias = tuple[Int, Any]
+PointType: TypeAlias = tuple[int, Any]
 
 
 class _IgnoreFirstArgument:
@@ -50,7 +47,7 @@ class _IgnoreFirstArgument:
         return self.function
 
     def __setstate__(self, function):
-        self.__init__(function)
+        type(self).__init__(self, function)
 
 
 class SequenceLearner(BaseLearner):
@@ -166,7 +163,7 @@ class SequenceLearner(BaseLearner):
         y_name: str = "y",
         *,
         full_sequence: bool = False,
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a `pandas.DataFrame`.
 
         Parameters
@@ -205,7 +202,7 @@ class SequenceLearner(BaseLearner):
             sequence = list(self.sequence)
             ys = [self.data.get(i, pd.NA) for i in indices]
         else:
-            indices, ys = zip(*self.data.items()) if self.data else ([], [])  # type: ignore[assignment]
+            indices, ys = map(list, zip(*self.data.items())) if self.data else ([], [])
             sequence = [self.sequence[i] for i in indices]
 
         df = pandas.DataFrame(indices, columns=[index_name])
@@ -219,7 +216,7 @@ class SequenceLearner(BaseLearner):
 
     def load_dataframe(  # type: ignore[override]
         self,
-        df: pandas.DataFrame,
+        df: DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         index_name: str = "i",
@@ -227,7 +224,7 @@ class SequenceLearner(BaseLearner):
         y_name: str = "y",
         *,
         full_sequence: bool = False,
-    ):
+    ) -> None:
         """Load data from a `pandas.DataFrame`.
 
         If ``with_default_function_args`` is True, then ``learner.function``'s
@@ -293,5 +290,5 @@ class SequenceLearner(BaseLearner):
     def __setstate__(self, state):
         function, sequence, data = state
         function = cloudpickle.loads(function)
-        self.__init__(function, sequence)
+        type(self).__init__(self, function, sequence)
         self._set_data(data)

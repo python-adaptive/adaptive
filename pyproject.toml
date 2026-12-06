@@ -117,6 +117,14 @@ output = ".coverage.xml"
 [tool.mypy]
 ignore_missing_imports = true
 python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = ["adaptive.tests.*"]
+check_untyped_defs = false
 
 [tool.ruff]
 line-length = 88
@@ -126,7 +134,6 @@ target-version = "py311"
 select = ["B", "C", "E", "F", "W", "T", "B9", "I", "UP"]
 ignore = [
     "T20",     # flake8-print
-    "ANN101",  # Missing type annotation for {name} in method
     "S101",    # Use of assert detected
     "PD901",   # df is a bad variable name. Be kinder to your future self.
     "ANN401",  # Dynamically typed expressions (typing.Any) are disallowed in {name}

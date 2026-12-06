@@ -11,12 +11,18 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from itertools import product
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypeVar
 
 import cloudpickle
 
 if TYPE_CHECKING:
     from dask.distributed import Client as AsyncDaskClient
+else:
+    AsyncDaskClient = Any
+
+P = ParamSpec("P")
+T = TypeVar("T")
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 def named_product(**items: Sequence[Any]):
@@ -35,22 +41,23 @@ def restore(*learners) -> Iterator[None]:
             learner.__setstate__(state)
 
 
-def cache_latest(f: Callable) -> Callable:
+def cache_latest(
+    f: Callable[Concatenate[Any, P], T],
+) -> Callable[Concatenate[Any, P], T]:
     """Cache the latest return value of the function and add it
     as 'self._cache[f.__name__]'."""
 
     @functools.wraps(f)
-    def wrapper(*args, **kwargs):
-        self = args[0]
+    def wrapper(self: Any, /, *args: P.args, **kwargs: P.kwargs) -> T:
         if not hasattr(self, "_cache"):
             self._cache = {}
-        self._cache[f.__name__] = f(*args, **kwargs)
+        self._cache[f.__name__] = f(self, *args, **kwargs)
         return self._cache[f.__name__]
 
     return wrapper
 
 
-def save(fname: str, data: Any, compress: bool = True) -> bool:
+def save(fname: str | os.PathLike[str], data: Any, compress: bool = True) -> bool:
     fname = os.path.expanduser(fname)
     dirname = os.path.dirname(fname)
     if dirname:
@@ -79,15 +86,14 @@ def save(fname: str, data: Any, compress: bool = True) -> bool:
     return True
 
 
-def load(fname: str, compress: bool = True) -> Any:
+def load(fname: str | os.PathLike[str], compress: bool = True) -> Any:
     fname = os.path.expanduser(fname)
-    _open = gzip.open if compress else open
-    with _open(fname, "rb") as f:  # type: ignore[operator]
+    with gzip.open(fname, "rb") if compress else open(fname, "rb") as f:
         return cloudpickle.load(f)
 
 
-def copy_docstring_from(other: Callable) -> Callable:
-    def decorator(method):
+def copy_docstring_from(other: Callable[..., Any]) -> Callable[[F], F]:
+    def decorator(method: F) -> F:
         method.__doc__ = other.__doc__
         return method
 
@@ -152,8 +158,10 @@ class SequentialExecutor(concurrent.Executor):
     This executor is mainly for testing.
     """
 
-    def submit(self, fn: Callable, *args, **kwargs) -> concurrent.Future:  # type: ignore[override]
-        fut: concurrent.Future = concurrent.Future()
+    def submit(  # type: ignore[override]
+        self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+    ) -> concurrent.Future[T]:
+        fut: concurrent.Future[T] = concurrent.Future()
         try:
             fut.set_result(fn(*args, **kwargs))
         except Exception as e:
@@ -163,17 +171,14 @@ class SequentialExecutor(concurrent.Executor):
     def map(self, fn, *iterable, timeout=None, chunksize=1):
         return map(fn, iterable)
 
-    def shutdown(self, wait=True):
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         pass
 
 
-def _cache_key(args: tuple[Any], kwargs: dict[str, Any]) -> str:
+def _cache_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
     arg_strings = [str(a) for a in args]
     kwarg_strings = [f"{k}={v}" for k, v in sorted(kwargs.items())]
     return "_".join(arg_strings + kwarg_strings)
-
-
-T = TypeVar("T")
 
 
 def daskify(
@@ -183,19 +188,20 @@ def daskify(
 
     def _daskify(func: Callable[..., T]) -> Callable[..., Awaitable[T]]:
         if cache:
-            func.cache = {}  # type: ignore[attr-defined]
+            setattr(func, "cache", {})  # noqa: B010
 
         delayed_func = delayed(func)
 
         @wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> T:
             if cache:
-                key = _cache_key(args, kwargs)  # type: ignore[arg-type]
-                future = func.cache.get(key)  # type: ignore[attr-defined]
+                key = _cache_key(args, kwargs)
+                futures = getattr(func, "cache")  # noqa: B009
+                future = futures.get(key)
 
                 if future is None:
                     future = client.compute(delayed_func(*args, **kwargs))
-                    func.cache[key] = future  # type: ignore[attr-defined]
+                    futures[key] = future
             else:
                 future = client.compute(delayed_func(*args, **kwargs))
 

@@ -6,11 +6,11 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from functools import partial
 from operator import itemgetter
-from typing import Any, Literal, TypeAlias, cast
+from os import PathLike
+from typing import Any, Generic, Literal, TypeAlias, TypeVar, cast
 
-from adaptive.learner.base_learner import BaseLearner, LearnerType
+from adaptive.learner.base_learner import BaseLearner, DataFrame, LearnerType
 from adaptive.notebook_integration import ensure_holoviews
-from adaptive.types import Int, Real
 from adaptive.utils import cache_latest, named_product, restore
 
 try:
@@ -33,7 +33,10 @@ CDIMS_TYPE: TypeAlias = (
 )
 
 
-class BalancingLearner(BaseLearner):
+ProductLearner = TypeVar("ProductLearner", bound=BaseLearner)
+
+
+class BalancingLearner(BaseLearner, Generic[LearnerType]):
     r"""Choose the optimal points from a set of learners.
 
     Parameters
@@ -86,7 +89,7 @@ class BalancingLearner(BaseLearner):
 
     def __init__(
         self,
-        learners: list[BaseLearner],
+        learners: list[LearnerType],
         *,
         cdims: CDIMS_TYPE = None,
         strategy: STRATEGY_TYPE = "loss_improvements",
@@ -96,7 +99,7 @@ class BalancingLearner(BaseLearner):
         # Naively we would make 'function' a method, but this causes problems
         # when using executors from 'concurrent.futures' because we have to
         # pickle the whole learner.
-        self.function = partial(dispatch, [lrn.function for lrn in self.learners])  # type: ignore
+        self.function = partial(dispatch, [lrn.function for lrn in self.learners])
 
         self._ask_cache: dict[int, Any] = {}
         self._loss: dict[int, float] = {}
@@ -108,7 +111,7 @@ class BalancingLearner(BaseLearner):
 
         self.strategy: STRATEGY_TYPE = strategy
 
-    def new(self) -> BalancingLearner:
+    def new(self) -> BalancingLearner[BaseLearner]:
         """Create a new `BalancingLearner` with the same parameters."""
         return BalancingLearner(
             [learner.new() for learner in self.learners],
@@ -137,7 +140,7 @@ class BalancingLearner(BaseLearner):
     @property
     def nsamples(self):
         if hasattr(self.learners[0], "nsamples"):
-            return sum(lrn.nsamples for lrn in self.learners)
+            return sum(getattr(lrn, "nsamples") for lrn in self.learners)  # noqa: B009
         else:
             raise AttributeError(
                 f"{type(self.learners[0])} as no attribute called `nsamples`."
@@ -240,10 +243,10 @@ class BalancingLearner(BaseLearner):
         return points, loss_improvements
 
     def _ask_and_tell_based_on_npoints(
-        self, n: Int
-    ) -> tuple[list[tuple[Int, Any]], list[float]]:
+        self, n: int
+    ) -> tuple[list[tuple[int, Any]], list[float]]:
         selected: list[
-            tuple[tuple[Int, Any], float]
+            tuple[tuple[int, Any], float]
         ] = []  # tuples ((learner_index, point), loss_improvement)
         total_points = [lrn.npoints + len(lrn.pending_points) for lrn in self.learners]
         exhausted: set[int] = set()  # learners that have no point to give now
@@ -270,7 +273,7 @@ class BalancingLearner(BaseLearner):
 
     def _ask_and_tell_based_on_cycle(
         self, n: int
-    ) -> tuple[list[tuple[Int, Any]], list[float]]:
+    ) -> tuple[list[tuple[int, Any]], list[float]]:
         points, loss_improvements = [], []
         for _ in range(n):
             # Skip learners that have no point to give now, at most one round.
@@ -289,7 +292,7 @@ class BalancingLearner(BaseLearner):
 
     def ask(
         self, n: int, tell_pending: bool = True
-    ) -> tuple[list[tuple[Int, Any]], list[float]]:
+    ) -> tuple[list[tuple[int, Any]], list[float]]:
         """Chose points for learners."""
         if n == 0:
             return [], []
@@ -303,14 +306,14 @@ class BalancingLearner(BaseLearner):
         else:
             return self._ask_and_tell(n)
 
-    def tell(self, x: tuple[Int, Any], y: Any) -> None:
+    def tell(self, x: tuple[int, Any], y: Any) -> None:
         index, x_ = x
         self._ask_cache.pop(index, None)
         self._loss.pop(index, None)
         self._pending_loss.pop(index, None)
         self.learners[index].tell(x_, y)
 
-    def tell_pending(self, x: tuple[Int, Any]) -> None:
+    def tell_pending(self, x: tuple[int, Any]) -> None:
         index, x_ = x
         self._ask_cache.pop(index, None)
         self._loss.pop(index, None)
@@ -389,7 +392,7 @@ class BalancingLearner(BaseLearner):
             # Normalize the format
             keys, values_list = cdims
             cdims = [dict(zip(keys, values)) for values in values_list]
-        cdims = cast(list[dict[str, Real]], cdims)
+        cdims = cast(list[dict[str, float]], cdims)
         mapping = {
             tuple(_cdims.values()): lrn for lrn, _cdims in zip(self.learners, cdims)
         }
@@ -402,7 +405,9 @@ class BalancingLearner(BaseLearner):
         def plot_function(*args):
             with suppress(KeyError):
                 learner = mapping[tuple(args)]
-                return learner.plot() if plotter is None else plotter(learner)
+                if plotter is None:
+                    return getattr(learner, "plot")()  # noqa: B009
+                return plotter(learner)
 
         dm = hv.DynamicMap(plot_function, kdims=list(d.keys()))
         dm = dm.redim.values(**d)
@@ -426,12 +431,12 @@ class BalancingLearner(BaseLearner):
 
     @classmethod
     def from_product(
-        cls,
+        cls: type[BalancingLearner[Any]],
         f,
-        learner_type: LearnerType,
+        learner_type: Callable[..., ProductLearner],
         learner_kwargs: dict[str, Any],
         combos: dict[str, Sequence[Any]],
-    ) -> BalancingLearner:
+    ) -> BalancingLearner[ProductLearner]:
         """Create a `BalancingLearner` with learners of all combinations of
         named variables’ values. The `cdims` will be set correctly, so calling
         `learner.plot` will be a `holoviews.core.HoloMap` with the correct labels.
@@ -474,11 +479,13 @@ class BalancingLearner(BaseLearner):
         learners = []
         arguments = named_product(**combos)
         for combo in arguments:
-            learner = learner_type(function=partial(f, **combo), **learner_kwargs)  # type: ignore[operator]
+            learner = learner_type(function=partial(f, **combo), **learner_kwargs)
             learners.append(learner)
         return cls(learners, cdims=arguments)
 
-    def to_dataframe(self, index_name: str = "learner_index", **kwargs):  # type: ignore[override]
+    def to_dataframe(  # type: ignore[override]
+        self, index_name: str = "learner_index", **kwargs: Any
+    ) -> DataFrame:
         """Return the data as a concatenated `pandas.DataFrame` from child learners.
 
         Parameters
@@ -511,8 +518,8 @@ class BalancingLearner(BaseLearner):
         return df
 
     def load_dataframe(  # type: ignore[override]
-        self, df: pandas.DataFrame, index_name: str = "learner_index", **kwargs
-    ):
+        self, df: DataFrame, index_name: str = "learner_index", **kwargs: Any
+    ) -> None:
         """Load the data from a `pandas.DataFrame` into the child learners.
 
         Parameters
@@ -529,7 +536,8 @@ class BalancingLearner(BaseLearner):
 
     def save(
         self,
-        fname: Callable[[BaseLearner], str] | Sequence[str],
+        fname: Callable[[LearnerType], str | PathLike[str]]  # type: ignore[override]
+        | Sequence[str | PathLike[str]],
         compress: bool = True,
     ) -> None:
         """Save the data of the child learners into pickle files
@@ -571,7 +579,8 @@ class BalancingLearner(BaseLearner):
 
     def load(
         self,
-        fname: Callable[[BaseLearner], str] | Sequence[str],
+        fname: Callable[[LearnerType], str | PathLike[str]]  # type: ignore[override]
+        | Sequence[str | PathLike[str]],
         compress: bool = True,
     ) -> None:
         """Load the data of the child learners from pickle files
@@ -604,13 +613,13 @@ class BalancingLearner(BaseLearner):
         for lrn, _data in zip(self.learners, data):
             lrn._set_data(_data)
 
-    def __getstate__(self) -> tuple[list[BaseLearner], CDIMS_TYPE, STRATEGY_TYPE]:
+    def __getstate__(self) -> tuple[list[LearnerType], CDIMS_TYPE, STRATEGY_TYPE]:
         return (
             self.learners,
             self._cdims_default,
             self.strategy,
         )
 
-    def __setstate__(self, state: tuple[list[BaseLearner], CDIMS_TYPE, STRATEGY_TYPE]):
+    def __setstate__(self, state: tuple[list[LearnerType], CDIMS_TYPE, STRATEGY_TYPE]):
         learners, cdims, strategy = state
-        self.__init__(learners, cdims=cdims, strategy=strategy)  # type: ignore[misc]
+        type(self).__init__(self, learners, cdims=cdims, strategy=strategy)

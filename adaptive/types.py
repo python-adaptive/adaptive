@@ -1,3 +1,5 @@
+"""Legacy type aliases retained for backwards compatibility."""
+
 from typing import TypeAlias
 
 import numpy as np
