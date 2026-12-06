@@ -1,6 +1,9 @@
+import asyncio
 import platform
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -71,6 +74,56 @@ def test_aync_def_function():
     learner = Learner1D(f, (-1, 1))
     runner = AsyncRunner(learner, npoints_goal=10)
     runner.block_until_done()
+
+
+@pytest.mark.parametrize("runner_type", [BlockingRunner, AsyncRunner])
+def test_points_running_at_the_goal_are_told(runner_type):
+    # The upper bound is still being computed when the goal is reached. A
+    # running point cannot be cancelled, so the runner waits for it and tells
+    # the learner instead of dropping the result (#319).
+    calls = []
+
+    def f(x):
+        calls.append(x)
+        time.sleep(0.5 if x == 1 else 0.01)
+        return x
+
+    learner = Learner1D(f, (-1, 1))
+    with ThreadPoolExecutor(4) as executor:
+        runner = runner_type(learner, npoints_goal=10, executor=executor)
+        if isinstance(runner, AsyncRunner):
+            runner.block_until_done()
+
+    assert 1 in learner.data
+    assert set(calls) == set(learner.data)
+    assert not learner.pending_points
+
+
+def test_cancel_does_not_wait_for_running_points():
+    # Only a goal waits for the points being computed: cancel() stops at once.
+    started = threading.Event()
+
+    def f(x):
+        if x == 1:
+            started.set()
+            time.sleep(3)
+        return x
+
+    executor = ThreadPoolExecutor(2)
+    runner = AsyncRunner(Learner1D(f, (-1, 1)), goal=lambda _: False, executor=executor)
+
+    async def cancel_once_started():
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        runner.cancel()
+
+    start = time.time()
+    runner.ioloop.run_until_complete(cancel_once_started())
+    with pytest.raises(asyncio.CancelledError):
+        runner.block_until_done()
+    assert time.time() - start < 1.5
+    assert runner.status() == "cancelled"
+    executor.shutdown(wait=False)
 
 
 # --- Test with different executors
