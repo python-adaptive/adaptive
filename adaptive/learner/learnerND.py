@@ -986,10 +986,13 @@ class LearnerND(BaseLearner):
 
     @cache_latest
     def loss(self, real=True):
-        # Infinite until every bound point is evaluated, as in Learner1D and
-        # Learner2D: a parallel runner often gets interior points back first,
-        # and a finite loss would let its goal stop it without the bounds.
-        if not self.bounds_are_done:
+        # As in Learner1D, real loss checks bounds_are_done so a parallel
+        # runner's loss goal cannot stop it while bound points are pending.
+        # Expected loss checks _bounds_available so pending bounds don't force
+        # it to be infinite once a triangulation exists.
+        if real and not self.bounds_are_done:
+            return float("inf")
+        if not real and self._bounds_available:
             return float("inf")
         # XXX: compute pending loss if real == False
         losses = self._losses if self.tri is not None else {}
