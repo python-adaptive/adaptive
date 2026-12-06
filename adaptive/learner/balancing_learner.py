@@ -442,7 +442,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         f,
         learner_type: Callable[..., ProductLearner],
         learner_kwargs: dict[str, Any],
-        combos: Mapping[str, Iterable[Any]],
+        combos: Mapping[str, Any],
     ) -> BalancingLearner[ProductLearner]:
         """Create a `BalancingLearner` with learners of all combinations of
         named variables’ values. The `cdims` will be set correctly, so calling
@@ -469,7 +469,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         >>> def f(x, n, alpha, beta):
         ...     return scipy.special.eval_jacobi(n, alpha, beta, x)
 
-        >>> combos: dict[str, Iterable[Any]] = {
+        >>> combos = {
         ...     'n': [1, 2, 4, 8, 16],
         ...     'alpha': np.linspace(0, 2, 3),
         ...     'beta': np.linspace(0, 1, 5),

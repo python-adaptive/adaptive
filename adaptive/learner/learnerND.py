@@ -7,7 +7,7 @@ import random
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, SupportsFloat, TypeAlias
 
 import numpy as np
 import scipy.spatial
@@ -343,7 +343,7 @@ class LearnerND(BaseLearner):
         bounds: Sequence[Sequence[float | np.floating | np.integer]]
         | np.ndarray
         | scipy.spatial.ConvexHull,
-        loss_per_simplex: Callable[..., float | np.ndarray] | None = None,
+        loss_per_simplex: Callable[..., SupportsFloat | np.ndarray] | None = None,
         *,
         anisotropic: bool = False,
         triangulation_backend: Literal["auto", "python", "rust"] | type = "auto",
@@ -352,7 +352,7 @@ class LearnerND(BaseLearner):
         self._vdim: int | None = None
         # Prefer the Rust implementation of the default loss when the Rust
         # backend is active; it computes the same embedded simplex volume.
-        self.loss_per_simplex: Callable[..., float | np.ndarray] = (
+        self.loss_per_simplex: Callable[..., SupportsFloat | np.ndarray] = (
             loss_per_simplex or rust_default_loss or default_loss
         )
 
@@ -874,33 +874,29 @@ class LearnerND(BaseLearner):
         if self.nth_neighbors == 0:
             # compute the loss on the scaled simplex
             loss = self.loss_per_simplex(vertices, values, self._output_multiplier)
-            if isinstance(loss, np.ndarray):
-                return float(loss.item())
-            return float(loss)
+        else:
+            # We do need the neighbors
+            neighbors = self.tri.get_opposing_vertices(simplex)
 
-        # We do need the neighbors
-        neighbors = self.tri.get_opposing_vertices(simplex)
+            neighbor_points = self.tri.get_vertices(neighbors)
+            neighbor_values = [self.data.get(x, None) for x in neighbor_points]
 
-        neighbor_points = self.tri.get_vertices(neighbors)
-        neighbor_values = [self.data.get(x, None) for x in neighbor_points]
+            for i, point in enumerate(neighbor_points):
+                if point is not None:
+                    neighbor_points[i] = point @ self._transform
 
-        for i, point in enumerate(neighbor_points):
-            if point is not None:
-                neighbor_points[i] = point @ self._transform
+            for i, value in enumerate(neighbor_values):
+                if value is not None:
+                    neighbor_values[i] = self._output_multiplier * value
 
-        for i, value in enumerate(neighbor_values):
-            if value is not None:
-                neighbor_values[i] = self._output_multiplier * value
-
-        return float(
-            self.loss_per_simplex(
+            loss = self.loss_per_simplex(
                 vertices,
                 values,
                 self._output_multiplier,
                 neighbor_points,
                 neighbor_values,
             )
-        )
+        return float(loss.item() if isinstance(loss, np.ndarray) else loss)
 
     def _update_losses(self, to_delete: set, to_add: set):
         # XXX: add the points outside the triangulation to this as well

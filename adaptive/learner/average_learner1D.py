@@ -3,10 +3,10 @@ from __future__ import annotations
 import math
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from math import hypot
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import scipy.stats
@@ -28,6 +28,7 @@ except ModuleNotFoundError:
 
 Point = tuple[int, float]
 Points = list[Point]
+_Seed = TypeVar("_Seed", bound=int | np.integer)
 
 __all__: list[str] = ["AverageLearner1D"]
 
@@ -386,7 +387,9 @@ class AverageLearner1D(Learner1D):
             new_average = self.data[x] * n / (n + 1) + y / (n + 1)
             self.data[x] = new_average
 
-    def _update_data_structures(self, seed_x: Point, y: float, point_type: str) -> None:
+    def _update_data_structures(
+        self, seed_x: tuple[int | np.integer, float], y: float, point_type: str
+    ) -> None:
         seed, x = seed_x
         if point_type == "new":
             self._data_samples[x] = {seed: y}
@@ -529,15 +532,17 @@ class AverageLearner1D(Learner1D):
                 # simultaneously, before we move on to a new x
                 self.tell_many_at_point(x, seed_y_mapping)
 
-    def tell_many_at_point(self, x: float, seed_y_mapping: dict[int, float]) -> None:
+    def tell_many_at_point(
+        self, x: float, seed_y_mapping: Mapping[_Seed, float | np.floating | np.integer]
+    ) -> None:
         """Tell the learner about many samples at a certain location x.
 
         Parameters
         ----------
         x : float
             Value from the function domain.
-        seed_y_mapping : Dict[int, float]
-            Dictionary of ``seed`` -> ``y`` at ``x``.
+        seed_y_mapping : Mapping
+            Mapping of integer seeds to real-valued samples at ``x``.
         """
         # Check x is within the bounds
         if not np.prod(x >= self.bounds[0] and x <= self.bounds[1]):
@@ -548,9 +553,9 @@ class AverageLearner1D(Learner1D):
         # If x is a new point:
         if x not in self.data:
             # we make a copy because we don't want to modify the original dict
-            seed_y_mapping = seed_y_mapping.copy()
+            seed_y_mapping = dict(seed_y_mapping)
             seed = next(iter(seed_y_mapping))
-            y = seed_y_mapping.pop(seed)
+            y: Any = seed_y_mapping.pop(seed)
             self._update_data(x, y, "new")
             self._update_data_structures((seed, x), y, "new")
 

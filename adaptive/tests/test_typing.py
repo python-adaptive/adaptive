@@ -5,7 +5,11 @@ import sys
 from importlib.resources import files
 from typing import get_origin
 
+import numpy as np
+
 from adaptive import AverageLearner1D, BalancingLearner, DataSaver, Learner1D, Runner
+from adaptive.learner.base_learner import uses_nth_neighbors
+from adaptive.learner.learnerND import LearnerND
 
 
 def test_py_typed_marker():
@@ -69,3 +73,9 @@ def test_tell_many_accepts_iterators():
     average.tell_many(iter(samples), map(average.function, samples))
     assert average.data == learner.data
     assert average.nsamples == len(samples)
+
+
+def test_neighbor_aware_array_loss():
+    learner = LearnerND(sum, [(0, 1)] * 2, uses_nth_neighbors(1)(lambda *_: np.ones(1)))
+    learner.tell_many([(0, 0), (0, 1), (1, 0), (1, 1)], [0, 1, 1, 2])
+    assert learner.loss() == 1.0

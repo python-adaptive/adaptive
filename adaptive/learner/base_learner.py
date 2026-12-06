@@ -3,6 +3,7 @@ from __future__ import annotations
 import abc
 from collections.abc import Callable, Iterable
 from contextlib import suppress
+from functools import cached_property
 from os import PathLike
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -100,7 +101,7 @@ class BaseLearner(abc.ABC):
 
     if TYPE_CHECKING:
 
-        @property
+        @cached_property
         def npoints(self) -> int: ...
 
     def tell(self, x: Any, y: Any) -> None:
