@@ -1,21 +1,27 @@
 import inspect
+import pickle
+from collections.abc import Callable, Sequence
+from functools import partial
 from importlib.resources import files
-from typing import TYPE_CHECKING, assert_type, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Any, assert_type, get_args, get_origin, get_type_hints
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from adaptive import (
     AsyncRunner,
     AverageLearner,
     AverageLearner1D,
     BalancingLearner,
+    BaseLearner,
     BlockingRunner,
     DataSaver,
     IntegratorLearner,
     Learner1D,
     Learner2D,
     LearnerND,
+    SequenceLearner,
     live_plot,
     utils,
 )
@@ -96,3 +102,44 @@ def test_uses_nth_neighbors_preserves_signature_and_identity() -> None:
 )
 def test_public_annotations_resolve(public_api):
     assert get_type_hints(public_api)
+
+
+def _square(x: float) -> float:
+    return x**2
+
+
+@pytest.mark.parametrize(
+    "make_learner",
+    [
+        pytest.param(partial(Learner1D, _square, (0.0, 1.0)), id="1d"),
+        pytest.param(partial(Learner2D, sum, ((0.0, 1.0), (0.0, 1.0))), id="2d"),
+        pytest.param(partial(LearnerND, sum, ((0.0, 1.0), (0.0, 1.0))), id="nd"),
+        pytest.param(partial(AverageLearner, _square, rtol=0.01), id="average"),
+        pytest.param(
+            partial(AverageLearner1D, lambda point: _square(point[1]), (0.0, 1.0)),
+            id="average1d",
+        ),
+        pytest.param(
+            partial(IntegratorLearner, _square, (0.0, 1.0), tol=0.01), id="integrator"
+        ),
+        pytest.param(partial(SequenceLearner, _square, [0.0, 0.5, 1.0]), id="sequence"),
+    ],
+)
+def test_synchronous_round_trip(make_learner: Callable[[], BaseLearner]) -> None:
+    learner = make_learner()
+    points, _ = learner.ask(3)
+    assert len(points) == 3
+    for point in points:
+        learner.tell(point, learner.function(point))
+    assert learner.npoints > 0
+
+
+@pytest.mark.parametrize(
+    "bounds", [[0.0, 1.0], np.array([0.0, 1.0])], ids=["list", "array"]
+)
+def test_integrator_bounds(bounds: Sequence[float] | NDArray[Any]) -> None:
+    learner = IntegratorLearner(_square, bounds, tol=0.01)
+    assert learner.bounds is bounds
+    restored = pickle.loads(pickle.dumps(learner))
+    assert type(restored.bounds) is type(bounds)
+    np.testing.assert_array_equal(restored.bounds, bounds)

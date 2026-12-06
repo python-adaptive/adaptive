@@ -26,7 +26,6 @@ from sortedcontainers import SortedKeyList
 
 from adaptive.learner.base_learner import (
     BaseLearner,
-    _LearningFunction,
     uses_nth_neighbors,
 )
 from adaptive.learner.triangulation import (
@@ -429,7 +428,7 @@ class LearnerND(BaseLearner):
 
     def __init__(
         self,
-        func: _LearningFunction[_Point, _Value],
+        func: Callable[[_Point], Any],
         bounds: _Bounds,
         loss_per_simplex: _SimplexLossCallback | None = None,
         *,
@@ -483,7 +482,7 @@ class LearnerND(BaseLearner):
                 f"LearnerND only supports dim >= 2 (got ndim={self.ndim})."
             )
 
-        self.function: _LearningFunction[_Point, _Value] = func
+        self.function: Callable[[_Point], Any] = func
         self._tri: TriangulationProtocol | None = None
         self._losses: dict[_Simplex, float] = {}
 

@@ -13,7 +13,6 @@ from numpy.typing import NDArray
 
 from adaptive.learner.base_learner import (
     BaseLearner,
-    _LearningFunction,
     uses_nth_neighbors,
 )
 from adaptive.learner.learnerND import volume
@@ -316,11 +315,11 @@ class Learner1D(BaseLearner):
 
     def __init__(
         self,
-        function: _LearningFunction[float, Value],
+        function: Callable[[float], Any],
         bounds: _Bounds,
         loss_per_interval: _IntervalLossCallback | None = None,
     ) -> None:
-        self.function: _LearningFunction[float, Value] = function
+        self.function: Callable[[float], Any] = function
         self.nth_neighbors: int = getattr(loss_per_interval, "nth_neighbors", 0)
 
         self.loss_per_interval: _IntervalLossCallback = (

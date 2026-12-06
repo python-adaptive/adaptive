@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast
 
 import cloudpickle
 
@@ -81,9 +81,6 @@ def uses_nth_neighbors(
 
 
 DataType = dict[Any, Any]
-_Input = TypeVar("_Input")
-_Output = TypeVar("_Output")
-_LearningFunction: TypeAlias = Callable[[_Input], _Output | Awaitable[_Output]]
 
 
 class BaseLearner(abc.ABC):
@@ -107,6 +104,8 @@ class BaseLearner(abc.ABC):
     and returns a holoviews plot.
     """
 
+    # Learners expose either a synchronous or an asynchronous callback.
+    # Its return type is independent of the evaluated values passed to tell().
     function: Callable[..., Any]
 
     data: Any

@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from copy import deepcopy
 from math import hypot
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
@@ -12,7 +12,6 @@ import numpy as np
 import scipy.stats
 from numpy.typing import NDArray
 
-from adaptive.learner.base_learner import _LearningFunction
 from adaptive.learner.learner1D import (
     Interval,
     ItemSortedDict,
@@ -92,13 +91,13 @@ class AverageLearner1D(Learner1D):
     # The public sampling interface uses (seed, x) rather than x, while
     # the inherited interval calculations still use the real coordinate x.
     if TYPE_CHECKING:
-        function: _LearningFunction[Point, float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+        function: Callable[[Point], Any]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
         pending_points: set[Point]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
         data: dict[float, float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
 
     def __init__(
         self,
-        function: _LearningFunction[Point, float],
+        function: Callable[[Point], Any],
         bounds: _Bounds,
         loss_per_interval: _IntervalLossCallback | None = None,
         delta: float = 0.2,
@@ -119,10 +118,9 @@ class AverageLearner1D(Learner1D):
         if min_samples > max_samples:
             raise ValueError("max_samples should be larger than min_samples.")
 
-        # The shared initializer only stores the function; the loss is
-        # evaluated on scalar means, never on vector-valued observations.
+        # The shared initializer stores the callback without calling it.
         super().__init__(
-            cast("_LearningFunction[float, float]", function),
+            cast("Callable[[float], Any]", function),
             bounds,
             loss_per_interval,
         )

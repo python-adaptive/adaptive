@@ -91,6 +91,58 @@ def check_constructors() -> None:
     SequenceLearner(evaluate, [0.0, 1.0])
 
 
+def square(x: float) -> float:
+    return x**2
+
+
+def sample_point(seed_x: tuple[int, float]) -> float:
+    return square(seed_x[1])
+
+
+def check_synchronous_round_trips() -> None:
+    bounds = (0.0, 1.0)
+    planar_bounds = (bounds, bounds)
+
+    learner1d = Learner1D(square, bounds)
+    for x in learner1d.ask(3)[0]:
+        learner1d.tell(x, learner1d.function(x))
+
+    learner2d = Learner2D(sum, planar_bounds)
+    for xy in learner2d.ask(3)[0]:
+        learner2d.tell(xy, learner2d.function(xy))
+
+    learner_nd = LearnerND(sum, planar_bounds)
+    for point in learner_nd.ask(3)[0]:
+        learner_nd.tell(point, learner_nd.function(point))
+
+    average = AverageLearner(square, rtol=0.01)
+    for seed in average.ask(3)[0]:
+        average.tell(seed, average.function(seed))
+
+    average1d = AverageLearner1D(sample_point, bounds)
+    for seed_x in average1d.ask(3)[0]:
+        average1d.tell(seed_x, average1d.function(seed_x))
+
+    for integrator in (
+        IntegratorLearner(square, [0.0, 1.0], tol=0.01),
+        IntegratorLearner(square, np.array(bounds), tol=0.01),
+    ):
+        for x in integrator.ask(3)[0]:
+            integrator.tell(x, integrator.function(x))
+
+    sequence = SequenceLearner(square, [0.0, 0.5, 1.0])
+    for index_point in sequence.ask(3)[0]:
+        sequence.tell(index_point, sequence.function(index_point))
+
+    wrapped = DataSaver(Learner1D(square, bounds), abs)
+    for x in wrapped.ask(3)[0]:
+        wrapped.tell(x, wrapped.function(x))
+
+    balancing = BalancingLearner([Learner1D(square, bounds)])
+    for indexed_x in balancing.ask(3)[0]:
+        balancing.tell(indexed_x, balancing.function(indexed_x))
+
+
 class ExternalLearner(BaseLearner):
     def __init__(self) -> None:
         self.npoints = 0

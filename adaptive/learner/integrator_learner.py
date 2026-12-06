@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from math import sqrt
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
@@ -15,7 +15,7 @@ from scipy.linalg import norm
 from sortedcontainers import SortedSet
 
 from adaptive.learner import integrator_coeffs as coeff
-from adaptive.learner.base_learner import BaseLearner, _LearningFunction
+from adaptive.learner.base_learner import BaseLearner
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import assign_defaults, cache_latest, restore
 
@@ -353,6 +353,7 @@ class _Interval:
         return " ".join(lst)
 
 
+_Bounds: TypeAlias = Sequence[float] | NDArray[Any]
 _Data: TypeAlias = tuple[
     list[_Interval],
     dict[float, float],
@@ -362,7 +363,7 @@ _Data: TypeAlias = tuple[
     set[_Interval],
     _Interval,
 ]
-_State: TypeAlias = tuple[bytes, tuple[float, float], float, _Data]
+_State: TypeAlias = tuple[bytes, _Bounds, float, _Data]
 
 
 class IntegratorLearner(BaseLearner):
@@ -371,8 +372,8 @@ class IntegratorLearner(BaseLearner):
 
     def __init__(
         self,
-        function: _LearningFunction[float, float],
-        bounds: tuple[float, float],
+        function: Callable[[float], Any],
+        bounds: _Bounds,
         tol: float,
     ) -> None:
         """
@@ -420,7 +421,8 @@ class IntegratorLearner(BaseLearner):
             lambda: SortedSet([], key=attrgetter("rdepth"))
         )
         self.ivals: set[_Interval] = set()
-        ival = _Interval.make_first(*self.bounds)
+        # Bounds are documented as a pair; preserve the original container.
+        ival = _Interval.make_first(*cast("tuple[float, float]", self.bounds))
         self.add_ival(ival)
         self.first_ival = ival
 

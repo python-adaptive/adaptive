@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from math import sqrt
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
@@ -7,7 +8,7 @@ import cloudpickle
 import numpy as np
 from numpy.typing import NDArray
 
-from adaptive.learner.base_learner import BaseLearner, _LearningFunction
+from adaptive.learner.base_learner import BaseLearner
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import (
     assign_defaults,
@@ -66,7 +67,7 @@ class AverageLearner(BaseLearner):
 
     def __init__(
         self,
-        function: _LearningFunction[int, _Sample],
+        function: Callable[[int], Any],
         atol: float | None = None,
         rtol: float | None = None,
         min_npoints: int = 2,
@@ -80,7 +81,7 @@ class AverageLearner(BaseLearner):
 
         self.data = {}
         self.pending_points = set()
-        self.function: _LearningFunction[int, _Sample] = function
+        self.function: Callable[[int], Any] = function
         self.atol = atol
         self.rtol = rtol
         self.npoints = 0

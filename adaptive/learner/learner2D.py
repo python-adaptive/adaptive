@@ -15,7 +15,7 @@ from scipy import interpolate
 from scipy.interpolate import CloughTocher2DInterpolator, LinearNDInterpolator
 from scipy.spatial import Delaunay
 
-from adaptive.learner.base_learner import BaseLearner, _LearningFunction
+from adaptive.learner.base_learner import BaseLearner
 from adaptive.learner.triangulation_backend import simplex_volume_in_embedding
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import (
@@ -489,7 +489,7 @@ class Learner2D(BaseLearner):
 
     def __init__(
         self,
-        function: _LearningFunction[_Point, _Value],
+        function: Callable[[_Point], Any],
         bounds: Sequence[Sequence[float | np.floating | np.integer]] | NDArray[Any],
         loss_per_triangle: _TriangleLoss | None = None,
     ) -> None:
