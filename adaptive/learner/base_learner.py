@@ -100,7 +100,7 @@ class BaseLearner(abc.ABC):
     function: Callable[..., Any]
 
     if TYPE_CHECKING:
-
+        # With cached_property, mypy accepts either a property or an attribute.
         @cached_property
         def npoints(self) -> int: ...
 

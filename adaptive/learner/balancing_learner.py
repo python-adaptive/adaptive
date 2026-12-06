@@ -100,12 +100,12 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
 
     def __init__(
         self,
-        learners: list[LearnerType],
+        learners: Sequence[LearnerType],
         *,
         cdims: CDIMS_TYPE = None,
         strategy: STRATEGY_TYPE = "loss_improvements",
     ) -> None:
-        self.learners = learners
+        self.learners: list[LearnerType] = list(learners)
 
         # Naively we would make 'function' a method, but this causes problems
         # when using executors from 'concurrent.futures' because we have to
@@ -627,6 +627,8 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
             self.strategy,
         )
 
-    def __setstate__(self, state: tuple[list[LearnerType], CDIMS_TYPE, STRATEGY_TYPE]):
+    def __setstate__(
+        self, state: tuple[Sequence[LearnerType], CDIMS_TYPE, STRATEGY_TYPE]
+    ) -> None:
         learners, cdims, strategy = state
         type(self).__init__(self, learners, cdims=cdims, strategy=strategy)

@@ -126,6 +126,11 @@ no_implicit_optional = true
 module = ["adaptive.tests.*"]
 check_untyped_defs = false
 
+[[tool.mypy.overrides]]
+module = ["adaptive_triangulation.*", "scipy.*", "pandas.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
 [tool.ruff]
 line-length = 88
 target-version = "py311"

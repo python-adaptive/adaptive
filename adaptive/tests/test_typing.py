@@ -3,7 +3,7 @@
 import subprocess
 import sys
 from importlib.resources import files
-from typing import get_origin
+from typing import assert_type, get_origin
 
 import numpy as np
 
@@ -20,6 +20,16 @@ def test_py_typed_marker():
 def test_generic_subscription():
     for cls in (Runner, DataSaver, BalancingLearner):
         assert get_origin(cls[Learner1D]) is cls
+
+
+def test_balancing_learner_accepts_tuple() -> None:
+    learners: tuple[Learner1D, ...] = (
+        Learner1D(float, (0, 1)),
+        Learner1D(float, (1, 2)),
+    )
+    learner = BalancingLearner(learners)
+    assert_type(learner, BalancingLearner[Learner1D])
+    assert learner.learners == list(learners)
 
 
 def test_public_types_without_optional_dependencies():
