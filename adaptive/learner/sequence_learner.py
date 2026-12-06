@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from copy import copy
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Self, TypeAlias, cast
 
 import cloudpickle
+import numpy as np
 from sortedcontainers import SortedDict, SortedSet
 
 from adaptive.learner.base_learner import BaseLearner
-from adaptive.types import Int
 from adaptive.utils import (
     assign_defaults,
     cache_latest,
@@ -15,7 +15,7 @@ from adaptive.utils import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, MutableSet, Sequence
 
 try:
     import pandas
@@ -26,7 +26,9 @@ except ModuleNotFoundError:
     with_pandas = False
 
 
-PointType: TypeAlias = tuple[Int, Any]
+# DataFrames can supply NumPy integer indices even though Sequence specifies int.
+_Index: TypeAlias = int | np.integer[Any]
+PointType: TypeAlias = tuple[_Index, Any]
 
 
 class _IgnoreFirstArgument:
@@ -39,18 +41,18 @@ class _IgnoreFirstArgument:
     pickable.
     """
 
-    def __init__(self, function):
+    def __init__(self, function: Callable[..., Any]) -> None:
         self.function = function
 
-    def __call__(self, index_point: PointType, *args, **kwargs):
+    def __call__(self, index_point: PointType, *args: Any, **kwargs: Any) -> Any:
         index, point = index_point
         return self.function(point, *args, **kwargs)
 
-    def __getstate__(self):
+    def __getstate__(self) -> Callable[..., Any]:
         return self.function
 
-    def __setstate__(self, function):
-        self.__init__(function)
+    def __setstate__(self, function: Callable[..., Any]) -> None:
+        type(self).__init__(self, function)
 
 
 class SequenceLearner(BaseLearner):
@@ -80,25 +82,28 @@ class SequenceLearner(BaseLearner):
     the added benefit of having results in the local kernel already.
     """
 
+    data: dict[_Index, Any]
+    pending_points: set[_Index]
+
     def __init__(
         self,
         function: Callable[[Any], Any],
         sequence: Sequence[Any],
-    ):
+    ) -> None:
         self._original_function = function
         self.function = _IgnoreFirstArgument(function)
         # prefer range(len(...)) over enumerate to avoid slowdowns
         # when passing lazy sequences
         indices = range(len(sequence))
-        self._to_do_indices = SortedSet(indices)
+        self._to_do_indices: MutableSet[_Index] = SortedSet(indices)
         self._ntotal = len(sequence)
         self.sequence = copy(sequence)
         self.data = SortedDict()
         self.pending_points = set()
 
-    def new(self) -> SequenceLearner:
+    def new(self) -> Self:
         """Return a new `~adaptive.SequenceLearner` without the data."""
-        return SequenceLearner(self._original_function, self.sequence)
+        return cast(Self, SequenceLearner(self._original_function, self.sequence))
 
     def ask(
         self, n: int, tell_pending: bool = True
@@ -109,7 +114,7 @@ class SequenceLearner(BaseLearner):
         for index in self._to_do_indices:
             if len(points) >= n:
                 break
-            point = self.sequence[index]
+            point = self.sequence[cast(int, index)]
             indices.append(index)
             points.append((index, point))
             loss_improvements.append(1 / self._ntotal)
@@ -154,10 +159,10 @@ class SequenceLearner(BaseLearner):
         return list(self.data.values())
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         return len(self.data)
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -200,13 +205,15 @@ class SequenceLearner(BaseLearner):
             raise ImportError("pandas is not installed.")
         import pandas as pd
 
+        indices: Sequence[_Index]
+        ys: Sequence[Any]
         if full_sequence:
             indices = list(range(len(self.sequence)))
             sequence = list(self.sequence)
             ys = [self.data.get(i, pd.NA) for i in indices]
         else:
-            indices, ys = zip(*self.data.items()) if self.data else ([], [])  # type: ignore[assignment]
-            sequence = [self.sequence[i] for i in indices]
+            indices, ys = zip(*self.data.items()) if self.data else ([], [])
+            sequence = [self.sequence[cast(int, i)] for i in indices]
 
         df = pandas.DataFrame(indices, columns=[index_name])
         df[x_name] = sequence
@@ -217,7 +224,7 @@ class SequenceLearner(BaseLearner):
             assign_defaults(self._original_function, df, function_prefix)
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -227,7 +234,7 @@ class SequenceLearner(BaseLearner):
         y_name: str = "y",
         *,
         full_sequence: bool = False,
-    ):
+    ) -> None:
         """Load data from a `pandas.DataFrame`.
 
         If ``with_default_function_args`` is True, then ``learner.function``'s
@@ -273,25 +280,26 @@ class SequenceLearner(BaseLearner):
                 self._original_function, df, function_prefix
             )
 
-    def _get_data(self) -> dict[int, Any]:
+    def _get_data(self) -> dict[_Index, Any]:
         return self.data
 
-    def _set_data(self, data: dict[int, Any]) -> None:
+    def _set_data(self, data: dict[_Index, Any]) -> None:
         if data:
             indices, values = zip(*data.items())
             # the points aren't used by tell, so we can safely pass None
             points = [(i, None) for i in indices]
             self.tell_many(points, values)
 
-    def __getstate__(self):
+    def __getstate__(self) -> tuple[bytes, Sequence[Any], dict[_Index, Any]]:
         return (
             cloudpickle.dumps(self._original_function),
             self.sequence,
             self._get_data(),
         )
 
-    def __setstate__(self, state):
-        function, sequence, data = state
-        function = cloudpickle.loads(function)
-        self.__init__(function, sequence)
+    def __setstate__(
+        self, state: tuple[bytes, Sequence[Any], dict[_Index, Any]]
+    ) -> None:
+        pickled_function, sequence, data = state
+        type(self).__init__(self, cloudpickle.loads(pickled_function), sequence)
         self._set_data(data)

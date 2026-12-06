@@ -25,6 +25,88 @@ so pickles that reference it keep working.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeVar, cast, overload
+
+import numpy as np
+import numpy.typing as npt
+
+from adaptive.learner.triangulation import (
+    _Point,
+    _PointLike,
+    _PointsLike,
+    _Simplex,
+    _SimplexSet,
+)
+
+_T_co = TypeVar("_T_co", covariant=True)
+
+
+class _Indexable(Protocol[_T_co]):
+    """A read-only view of a Python list or a Rust vertex proxy."""
+
+    def __getitem__(self, index: int, /) -> _T_co: ...
+    def __iter__(self) -> Iterator[_T_co]: ...
+    def __len__(self) -> int: ...
+
+
+class _SimplicesProxy(Protocol):
+    """The set operations the learners use on the Rust simplices proxy."""
+
+    def __contains__(self, simplex: _Simplex, /) -> bool: ...
+    def __rsub__(self, other: _SimplexSet, /) -> _SimplexSet: ...
+    def __iter__(self) -> Iterator[_Simplex]: ...
+    def __len__(self) -> int: ...
+
+
+class TriangulationProtocol(Protocol):
+    """The triangulation interface shared by the learners' backends."""
+
+    def __init__(self, coords: _PointsLike) -> None: ...
+
+    @property
+    def vertices(self) -> _Indexable[_Point]: ...
+    @property
+    def simplices(self) -> _SimplexSet | _SimplicesProxy: ...
+    @property
+    def vertex_to_simplices(self) -> _Indexable[_SimplexSet]: ...
+    @property
+    def dim(self) -> int: ...
+    @property
+    def hull(self) -> set[int]: ...
+
+    @overload
+    def get_vertices(self, indices: Iterable[int]) -> list[_Point]: ...
+    @overload
+    def get_vertices(self, indices: Iterable[int | None]) -> list[_Point | None]: ...
+    def locate_point(self, point: _PointLike) -> _Simplex: ...
+    def point_in_simplex(
+        self, point: _PointLike, simplex: Iterable[int], eps: float = 1e-8
+    ) -> bool | np.bool_: ...
+    def add_point(
+        self,
+        point: _PointLike,
+        simplex: _Simplex | None = None,
+        transform: _PointsLike | None = None,
+    ) -> tuple[_SimplexSet, _SimplexSet]: ...
+    def volume(self, simplex: Iterable[int]) -> float: ...
+    def volumes(self) -> list[float]: ...
+    def get_opposing_vertices(self, simplex: _Simplex) -> tuple[int | None, ...]: ...
+    def get_simplices_attached_to_points(
+        self, indices: Iterable[int]
+    ) -> _SimplexSet: ...
+
+
+class _BatchedTriangulation(TriangulationProtocol, Protocol):
+    """Optional accelerated query; callers must first check for it."""
+
+    def simplices_containing(
+        self, point: _PointLike, /, simplex: _Simplex | None = None
+    ) -> list[_Simplex]: ...
+
+
+_TriangulationClass: TypeAlias = type[TriangulationProtocol]
+_TriangulationType = TypeVar("_TriangulationType", bound=TriangulationProtocol)
 
 # Minimal version that is a complete drop-in for the learners: includes the
 # degenerate-simplex fix for curvature losses, plus the batched
@@ -43,7 +125,7 @@ def _rust_version() -> tuple[int, ...] | None:
     return tuple(int(part) for part in version.split(".")[:3] if part.isdigit())
 
 
-def _import_rust_triangulation():
+def _import_rust_triangulation() -> _TriangulationClass:
     """Import the Rust `Triangulation`, raising a helpful `ImportError`."""
     version = _rust_version()
     if version is None:
@@ -61,7 +143,9 @@ def _import_rust_triangulation():
         )
     from adaptive_triangulation import Triangulation
 
-    return Triangulation
+    # The Rust stubs omit the neighbor-query methods and the None overload
+    # of get_vertices; the extension implements all of them.
+    return cast(_TriangulationClass, Triangulation)
 
 
 def _select_backend() -> str:
@@ -81,7 +165,19 @@ def _select_backend() -> str:
     return backend
 
 
-def resolve_triangulation_class(backend="auto"):
+@overload
+def resolve_triangulation_class(
+    backend: type[_TriangulationType],
+) -> type[_TriangulationType]: ...
+
+
+@overload
+def resolve_triangulation_class(backend: str = "auto") -> _TriangulationClass: ...
+
+
+def resolve_triangulation_class(
+    backend: str | _TriangulationClass = "auto",
+) -> _TriangulationClass:
     """Return the `Triangulation` class to use for *backend*.
 
     Parameters
@@ -109,9 +205,12 @@ def resolve_triangulation_class(backend="auto"):
 
 TRIANGULATION_BACKEND: str = _select_backend()
 
-if TRIANGULATION_BACKEND == "rust":
-    from adaptive_triangulation import (
-        Triangulation,
+Triangulation: _TriangulationClass
+rust_default_loss: Callable[[npt.NDArray[Any], npt.NDArray[Any], float], float] | None
+
+if TYPE_CHECKING or TRIANGULATION_BACKEND != "rust":
+    # Both backends implement these geometric operations.
+    from adaptive.learner.triangulation import (
         circumsphere,
         fast_2d_circumcircle,
         fast_2d_point_in_simplex,
@@ -122,14 +221,8 @@ if TRIANGULATION_BACKEND == "rust":
         simplex_volume_in_embedding,
     )
 
-    # The Rust implementation of `adaptive.learner.learnerND.default_loss`,
-    # which `LearnerND` prefers when no loss is given. Defined here (rather
-    # than re-exporting the Python one) to avoid a circular import with
-    # `learnerND`; ``None`` means "use the pure-Python default".
-    from adaptive_triangulation import default_loss as rust_default_loss
 else:
-    from adaptive.learner.triangulation import (
-        Triangulation,
+    from adaptive_triangulation import (
         circumsphere,
         fast_2d_circumcircle,
         fast_2d_point_in_simplex,
@@ -139,6 +232,23 @@ else:
         point_in_simplex,
         simplex_volume_in_embedding,
     )
+
+if TRIANGULATION_BACKEND == "rust":
+    from adaptive_triangulation import Triangulation as _RustTriangulation
+
+    Triangulation = cast(_TriangulationClass, _RustTriangulation)
+
+    # The Rust implementation of `adaptive.learner.learnerND.default_loss`,
+    # which `LearnerND` prefers when no loss is given. Defined here (rather
+    # than re-exporting the Python one) to avoid a circular import with
+    # `learnerND`; ``None`` means "use the pure-Python default".
+    from adaptive_triangulation import default_loss as _rust_default_loss
+
+    rust_default_loss = _rust_default_loss
+else:
+    from adaptive.learner.triangulation import Triangulation as _PythonTriangulation
+
+    Triangulation = _PythonTriangulation
 
     rust_default_loss = None
 

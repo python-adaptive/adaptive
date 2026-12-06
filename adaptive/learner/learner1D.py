@@ -3,20 +3,18 @@ from __future__ import annotations
 import collections.abc
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import copy, deepcopy
-from typing import Any, TypeAlias
+from typing import TYPE_CHECKING, Any, Self, TypeAlias, TypeVar, cast
 
 import cloudpickle
 import numpy as np
-from sortedcollections.recipes import ItemSortedDict
-from sortedcontainers.sorteddict import SortedDict
+from numpy.typing import NDArray
 
 from adaptive.learner.base_learner import BaseLearner, uses_nth_neighbors
 from adaptive.learner.learnerND import volume
 from adaptive.learner.triangulation_backend import simplex_volume_in_embedding
 from adaptive.notebook_integration import ensure_holoviews
-from adaptive.types import Float, Int, Real
 from adaptive.utils import (
     assign_defaults,
     cache_latest,
@@ -32,21 +30,85 @@ except ModuleNotFoundError:
     with_pandas = False
 
 
-# Commonly used types
-Interval: TypeAlias = tuple[float, float] | tuple[float, float, int]
+_Key = TypeVar("_Key")
+_Value = TypeVar("_Value")
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, KeysView, MutableMapping
+    from typing import overload
+
+    import holoviews
+
+    _Default = TypeVar("_Default")
+
+    # The sorted mapping libraries are not typed. Their classes extend dict,
+    # but keys() also supports indexing and slicing in sorted order.
+    class _SortedKeys(KeysView[_Key], Sequence[_Key]): ...
+
+    class SortedDict(MutableMapping[_Key, _Value]):
+        def __init__(self, mapping: Mapping[_Key, _Value] = ...) -> None: ...
+        def __getitem__(self, key: _Key) -> _Value: ...
+        def __setitem__(self, key: _Key, value: _Value) -> None: ...
+        def __delitem__(self, key: _Key) -> None: ...
+        def __len__(self) -> int: ...
+        def __iter__(self) -> Iterator[_Key]: ...
+        def __reversed__(self) -> Iterator[_Key]: ...
+        def keys(self) -> _SortedKeys[_Key]: ...
+        def bisect_left(self, key: _Key) -> int: ...
+        def index(self, key: _Key) -> int: ...
+        def peekitem(self, index: int = -1) -> tuple[_Key, _Value]: ...
+
+        # Lookups can safely miss, including for absent neighbor sentinels.
+        @overload
+        def get(self, key: object, default: None = None, /) -> _Value | None: ...
+        @overload
+        def get(self, key: object, default: _Value, /) -> _Value: ...
+        @overload
+        def get(self, key: object, default: _Default, /) -> _Value | _Default: ...
+        def get(self, key: object, default: object = None, /) -> object: ...
+
+        @overload
+        def pop(self, key: _Key, /) -> _Value: ...
+        @overload
+        def pop(self, key: object, default: _Value, /) -> _Value: ...
+        @overload
+        def pop(self, key: object, default: _Default, /) -> _Value | _Default: ...
+        def pop(self, key: object, default: object = ..., /) -> object: ...
+
+    class ItemSortedDict(SortedDict[_Key, _Value]):
+        def __init__(
+            self,
+            key: Callable[[_Key, _Value], object],
+            mapping: Mapping[_Key, _Value] = ...,
+        ) -> None: ...
+else:
+    from sortedcollections.recipes import ItemSortedDict
+    from sortedcontainers.sorteddict import SortedDict
+
+Interval: TypeAlias = tuple[float, float]
+_Qual: TypeAlias = tuple[float, float, int]
+_IntervalKey = TypeVar("_IntervalKey", bound=Interval | _Qual)
 NeighborsType: TypeAlias = SortedDict[float, list[float | None]]
 
-# Types for loss_per_interval functions
-XsType0: TypeAlias = tuple[float, float]
-YsType0: TypeAlias = tuple[float, float] | tuple[np.ndarray, np.ndarray]
-XsType1: TypeAlias = tuple[float | None, float | None, float | None, float | None]
-YsType1: TypeAlias = (
-    tuple[float | None, float | None, float | None, float | None]
-    | tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]
-)
-XsTypeN: TypeAlias = tuple[float | None, ...]
-YsTypeN: TypeAlias = tuple[float | None, ...] | tuple[np.ndarray | None, ...]
+_ScaledValue: TypeAlias = float | NDArray[Any]
+# The bulk tell path can store user-supplied sequences without conversion.
+Value: TypeAlias = _ScaledValue | Sequence[float]
+IntervalLoss: TypeAlias = Callable[[Sequence[float], Sequence[_ScaledValue]], float]
+NeighborLoss: TypeAlias = Callable[
+    [Sequence[float | None], Sequence[_ScaledValue | None]], float
+]
 
+# AverageLearner1D uses the same pickle layout with samples in the data slot.
+_SampleData: TypeAlias = Mapping[float, dict[int, float]]
+_StoredData: TypeAlias = Mapping[float, Value] | _SampleData
+_PickleState: TypeAlias = tuple[
+    bytes,
+    tuple[float, ...],
+    IntervalLoss,
+    dict[Interval, float],
+    dict[Interval, float],
+    _StoredData,
+]
 
 __all__ = [
     "uniform_loss",
@@ -60,7 +122,7 @@ __all__ = [
 
 
 @uses_nth_neighbors(0)
-def uniform_loss(xs: XsType0, ys: YsType0) -> Float:
+def uniform_loss(xs: Sequence[float], ys: Sequence[Value]) -> float:
     """Loss function that samples the domain uniformly.
 
     Works with `~adaptive.Learner1D` only.
@@ -80,7 +142,7 @@ def uniform_loss(xs: XsType0, ys: YsType0) -> Float:
 
 
 @uses_nth_neighbors(0)
-def default_loss(xs: XsType0, ys: YsType0) -> Float:
+def default_loss(xs: Sequence[float], ys: Sequence[Value]) -> float:
     """Calculate loss on a single interval.
 
     Currently returns the rescaled length of the interval. If one of the
@@ -89,42 +151,48 @@ def default_loss(xs: XsType0, ys: YsType0) -> Float:
     """
     dx = xs[1] - xs[0]
     if isinstance(ys[0], collections.abc.Iterable):
-        dy_vec = np.array([abs(a - b) for a, b in zip(*ys)])
+        vectors = cast("Sequence[Sequence[float]]", ys)
+        dy_vec = np.array([abs(a - b) for a, b in zip(*vectors)])
         return np.hypot(dx, dy_vec).max()
     else:
-        dy = ys[1] - ys[0]
+        scalars = cast("Sequence[float]", ys)
+        dy = scalars[1] - scalars[0]
         return np.hypot(dx, dy)
 
 
 @uses_nth_neighbors(0)
-def abs_min_log_loss(xs: XsType0, ys: YsType0) -> Float:
+def abs_min_log_loss(xs: Sequence[float], ys: Sequence[Value]) -> float:
     """Calculate loss of a single interval that prioritizes the absolute minimum."""
-    ys_log: YsType0 = tuple(np.log(np.abs(y).min()) for y in ys)  # type: ignore[assignment]
+    ys_log = tuple(np.log(np.abs(y).min()) for y in ys)
     return default_loss(xs, ys_log)
 
 
 @uses_nth_neighbors(1)
-def triangle_loss(xs: XsType1, ys: YsType1) -> Float:
+def triangle_loss(xs: Sequence[float | None], ys: Sequence[Value | None]) -> float:
     assert len(xs) == 4
     x = [x for x in xs if x is not None]
     y = [y for y in ys if y is not None]
 
     if len(x) == 2:  # we do not have enough points for a triangle
-        return x[1] - x[0]  # type: ignore[operator]
+        return x[1] - x[0]
 
     N = len(x) - 2  # number of constructed triangles
+    pts: list[tuple[float, ...]]
+    vol: Callable[[Sequence[tuple[float, ...]]], float]
     if isinstance(y[0], collections.abc.Iterable):
-        pts = [(x, *y) for x, y in zip(x, y)]  # type: ignore[misc]
+        vectors = cast("Sequence[Sequence[float]]", y)
+        pts = [(x, *v) for x, v in zip(x, vectors)]
         vol = simplex_volume_in_embedding
     else:
-        pts = list(zip(x, y))
+        scalars = cast("Sequence[float]", y)
+        pts = list(zip(x, scalars))
         vol = volume
     return sum(vol(pts[i : i + 3]) for i in range(N)) / N
 
 
 def resolution_loss_function(
-    min_length: Real = 0, max_length: Real = 1
-) -> Callable[[XsType0, YsType0], Float]:
+    min_length: float = 0, max_length: float = 1
+) -> IntervalLoss:
     """Loss function that is similar to the `default_loss` function, but you
     can set the maximum and minimum size of an interval.
 
@@ -147,7 +215,7 @@ def resolution_loss_function(
     """
 
     @uses_nth_neighbors(0)
-    def resolution_loss(xs: XsType0, ys: YsType0) -> Float:
+    def resolution_loss(xs: Sequence[float], ys: Sequence[Value]) -> float:
         loss = uniform_loss(xs, ys)
         if loss < min_length:
             # Return zero such that this interval won't be chosen again
@@ -162,17 +230,18 @@ def resolution_loss_function(
 
 
 def curvature_loss_function(
-    area_factor: Real = 1, euclid_factor: Real = 0.02, horizontal_factor: Real = 0.02
-) -> Callable[[XsType1, YsType1], Float]:
+    area_factor: float = 1, euclid_factor: float = 0.02, horizontal_factor: float = 0.02
+) -> NeighborLoss:
     # XXX: add a doc-string
     @uses_nth_neighbors(1)
-    def curvature_loss(xs: XsType1, ys: YsType1) -> Float:
-        xs_middle = xs[1:3]
-        ys_middle = ys[1:3]
+    def curvature_loss(xs: Sequence[float | None], ys: Sequence[Value | None]) -> float:
+        # Only the outside neighbors can be missing.
+        xs_middle = cast("Sequence[float]", xs[1:3])
+        ys_middle = cast("Sequence[Value]", ys[1:3])
 
         triangle_loss_ = triangle_loss(xs, ys)
         default_loss_ = default_loss(xs_middle, ys_middle)
-        dx = xs_middle[1] - xs_middle[0]  # type: ignore[operator]
+        dx = xs_middle[1] - xs_middle[0]
         return (
             area_factor * (triangle_loss_**0.5)
             + euclid_factor * default_loss_
@@ -182,7 +251,7 @@ def curvature_loss_function(
     return curvature_loss
 
 
-def linspace(x_left: Real, x_right: Real, n: Int) -> list[Float]:
+def linspace(x_left: float, x_right: float, n: int) -> list[float]:
     """This is equivalent to
     'np.linspace(x_left, x_right, n, endpoint=False)[1:]',
     but it is 15-30 times faster for small 'n'."""
@@ -194,7 +263,7 @@ def linspace(x_left: Real, x_right: Real, n: Int) -> list[Float]:
         return [x_left + step * i for i in range(1, n)]
 
 
-def _get_neighbors_from_array(xs: np.ndarray) -> NeighborsType:
+def _get_neighbors_from_array(xs: NDArray[Any]) -> NeighborsType:
     xs = np.sort(xs)
     xs_left = np.roll(xs, 1).tolist()
     xs_right = np.roll(xs, -1).tolist()
@@ -259,30 +328,27 @@ class Learner1D(BaseLearner):
     decorator for more information.
     """
 
+    data: dict[float, Value]
+    pending_points: set[float]
+
     def __init__(
         self,
-        function: Callable[[Real], Float | np.ndarray],
-        bounds: tuple[Real, Real],
-        loss_per_interval: Callable[[XsTypeN, YsTypeN], Float] | None = None,
-    ):
-        self.function = function  # type: ignore
+        function: Callable[[float], Value],
+        bounds: tuple[float, float],
+        loss_per_interval: IntervalLoss | None = None,
+    ) -> None:
+        self.function: Callable[[float], Value] = function
+        self.nth_neighbors: int = getattr(loss_per_interval, "nth_neighbors", 0)
 
-        if loss_per_interval is not None and hasattr(
-            loss_per_interval, "nth_neighbors"
-        ):
-            self.nth_neighbors = loss_per_interval.nth_neighbors
-        else:
-            self.nth_neighbors = 0
-
-        self.loss_per_interval = loss_per_interval or default_loss
+        self.loss_per_interval: IntervalLoss = loss_per_interval or default_loss
 
         # When the scale changes by a factor 2, the losses are
         # recomputed. This is tunable such that we can test
         # the learners behavior in the tests.
         self._recompute_losses_factor = 2
 
-        self.data: dict[Real, Real] = {}
-        self.pending_points: set[Real] = set()
+        self.data = {}
+        self.pending_points = set()
 
         # A dict {x_n: [x_{n-1}, x_{n+1}]} for quick checking of local
         # properties.
@@ -290,15 +356,17 @@ class Learner1D(BaseLearner):
         self.neighbors_combined: NeighborsType = SortedDict()
 
         # Bounding box [[minx, maxx], [miny, maxy]].
-        self._bbox = [list(bounds), [np.inf, -np.inf]]
+        self._bbox: list[list[_ScaledValue]] = [list(bounds), [np.inf, -np.inf]]
 
         # Data scale (maxx - minx), (maxy - miny)
         self._scale = [bounds[1] - bounds[0], 0]
         self._oldscale = deepcopy(self._scale)
 
         # A LossManager storing the loss function for each interval x_n.
-        self.losses = loss_manager(self._scale[0])
-        self.losses_combined = loss_manager(self._scale[0])
+        self.losses: ItemSortedDict[Interval, float] = loss_manager(self._scale[0])
+        self.losses_combined: ItemSortedDict[Interval, float] = loss_manager(
+            self._scale[0]
+        )
 
         # The precision in 'x' below which we set losses to 0.
         self._dx_eps = 2 * max(np.abs(bounds)) * np.finfo(float).eps
@@ -308,9 +376,11 @@ class Learner1D(BaseLearner):
 
         self._vdim: int | None = None
 
-    def new(self) -> Learner1D:
+    def new(self) -> Self:
         """Create a copy of `~adaptive.Learner1D` without the data."""
-        return Learner1D(self.function, self.bounds, self.loss_per_interval)
+        return cast(
+            "Self", Learner1D(self.function, self.bounds, self.loss_per_interval)
+        )
 
     @property
     def vdim(self) -> int:
@@ -332,13 +402,13 @@ class Learner1D(BaseLearner):
                 return 1
         return self._vdim
 
-    def to_numpy(self):
+    def to_numpy(self) -> NDArray[Any]:
         """Data as NumPy array of size ``(npoints, 2)`` if ``learner.function`` returns a scalar
         and ``(npoints, 1+vdim)`` if ``learner.function`` returns a vector of length ``vdim``.
         """
         return np.array([(x, *np.atleast_1d(y)) for x, y in sorted(self.data.items())])
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -380,7 +450,7 @@ class Learner1D(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -408,14 +478,17 @@ class Learner1D(BaseLearner):
         y_name : str, optional
             The ``y_name`` used in ``to_dataframe``, by default "y"
         """
-        self.tell_many(df[x_name].values, df[y_name].values)
+        self.tell_many(
+            cast("Sequence[float]", df[x_name].values),
+            cast("Sequence[Value]", df[y_name].values),
+        )
         if with_default_function_args:
             self.function = partial_function_from_dataframe(
                 self.function, df, function_prefix
             )
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -435,16 +508,18 @@ class Learner1D(BaseLearner):
         max_interval, max_loss = losses.peekitem(0)
         return max_loss
 
-    def _scale_x(self, x: Float | None) -> Float | None:
+    def _scale_x(self, x: float | None) -> float | None:
         if x is None:
             return None
         return x / self._scale[0]
 
-    def _scale_y(self, y: Float | np.ndarray | None) -> Float | np.ndarray | None:
+    def _scale_y(self, y: Value | None) -> _ScaledValue | None:
         if y is None:
             return None
         y_scale = self._scale[1] or 1
-        return y / y_scale
+        # The NumPy scale handles reflected division for raw sequences
+        # stored by tell_many; single tells already normalize them to arrays.
+        return cast("_ScaledValue", y) / y_scale
 
     def _get_point_by_index(self, ind: int) -> float | None:
         if ind < 0 or ind >= len(self.neighbors):
@@ -463,16 +538,19 @@ class Learner1D(BaseLearner):
         end = i + nn + 2
 
         xs = [self._get_point_by_index(i) for i in range(start, end)]
-        ys = [self.data.get(x, None) for x in xs]
+        # The key lookup misses for an absent neighbor, represented by None.
+        ys = [self.data.get(cast(float, x), None) for x in xs]
 
         xs_scaled = tuple(self._scale_x(x) for x in xs)
         ys_scaled = tuple(self._scale_y(y) for y in ys)
 
-        # we need to compute the loss for this interval
-        return self.loss_per_interval(xs_scaled, ys_scaled)
+        # The loss's nth_neighbors metadata determines whether the tuples
+        # include optional neighboring points, or just the interval itself.
+        loss = cast("NeighborLoss", self.loss_per_interval)
+        return loss(xs_scaled, ys_scaled)
 
     def _update_interpolated_loss_in_interval(
-        self, x_left: float, x_right: float
+        self, x_left: float | None, x_right: float | None
     ) -> None:
         if x_left is None or x_right is None:
             return
@@ -485,7 +563,7 @@ class Learner1D(BaseLearner):
         a, b = x_left, None
         dx = x_right - x_left
         while b != x_right:
-            b = self.neighbors_combined[a][1]
+            b = cast(float, self.neighbors_combined[a][1])
             self.losses_combined[a, b] = (b - a) * loss / dx
             a = b
 
@@ -499,7 +577,7 @@ class Learner1D(BaseLearner):
         a, b = self._find_neighbors(x, self.neighbors_combined)
 
         # (a, b) is splitted into (a, x) and (x, b) so if (a, b) exists
-        self.losses_combined.pop((a, b), None)  # we get rid of (a, b).
+        self.losses_combined.pop((a, b), None)
 
         if real:
             # We need to update all interpolated losses in the interval
@@ -511,11 +589,14 @@ class Learner1D(BaseLearner):
 
             # Since 'x' is in between (x_left, x_right),
             # we get rid of the interval.
-            self.losses.pop((x_left, x_right), None)
-            self.losses_combined.pop((x_left, x_right), None)
+            old_interval = (x_left, x_right)
+            self.losses.pop(old_interval, None)
+            self.losses_combined.pop(old_interval, None)
         elif x_left is not None and x_right is not None:
             # 'x' happens to be in between two real points,
             # so we can interpolate the losses.
+            # Combined neighbors exist when there are real neighbors.
+            a, b = cast("Interval", (a, b))
             dx = x_right - x_left
             loss = self.losses[x_left, x_right]
             self.losses_combined[a, x] = (x - a) * loss / dx
@@ -532,7 +613,7 @@ class Learner1D(BaseLearner):
             self.losses_combined[x, b] = float("inf")
 
     @staticmethod
-    def _find_neighbors(x: float, neighbors: NeighborsType) -> Any:
+    def _find_neighbors(x: float, neighbors: NeighborsType) -> Sequence[float | None]:
         if x in neighbors:
             return neighbors[x]
         pos = neighbors.bisect_left(x)
@@ -545,10 +626,12 @@ class Learner1D(BaseLearner):
         if x not in neighbors:  # The point is new
             x_left, x_right = self._find_neighbors(x, neighbors)
             neighbors[x] = [x_left, x_right]
-            neighbors.get(x_left, [None, None])[1] = x
-            neighbors.get(x_right, [None, None])[0] = x
+            left: list[float | None] = neighbors.get(x_left, [None, None])
+            left[1] = x
+            right: list[float | None] = neighbors.get(x_right, [None, None])
+            right[0] = x
 
-    def _update_scale(self, x: float, y: Float | np.ndarray) -> None:
+    def _update_scale(self, x: float, y: _ScaledValue) -> None:
         """Update the scale with which the x and y-values are scaled.
 
         For a learner where the function returns a single scalar the scale
@@ -557,11 +640,14 @@ class Learner1D(BaseLearner):
         When the function returns a vector the learners y-scale is set by
         the level with the the largest peak-to-peak value.
         """
-        self._bbox[0][0] = min(self._bbox[0][0], x)
-        self._bbox[0][1] = max(self._bbox[0][1], x)
-        self._scale[0] = self._bbox[0][1] - self._bbox[0][0]
+        x_bounds = cast("list[float]", self._bbox[0])
+        x_bounds[0] = min(x_bounds[0], x)
+        x_bounds[1] = max(x_bounds[1], x)
+        self._scale[0] = x_bounds[1] - x_bounds[0]
         if y is not None:
             if self.vdim > 1:
+                y_min: _ScaledValue
+                y_max: _ScaledValue
                 try:
                     y_min = np.nanmin([self._bbox[1][0], y], axis=0)
                     y_max = np.nanmax([self._bbox[1][1], y], axis=0)
@@ -571,11 +657,14 @@ class Learner1D(BaseLearner):
                 self._bbox[1] = [y_min, y_max]
                 self._scale[1] = np.max(y_max - y_min)
             else:
-                self._bbox[1][0] = min(self._bbox[1][0], y)
-                self._bbox[1][1] = max(self._bbox[1][1], y)
-                self._scale[1] = self._bbox[1][1] - self._bbox[1][0]
+                # Zero-dimensional and length-one arrays act as scalars here.
+                y_bounds = cast("list[float]", self._bbox[1])
+                scalar = cast(float, y)
+                y_bounds[0] = min(y_bounds[0], scalar)
+                y_bounds[1] = max(y_bounds[1], scalar)
+                self._scale[1] = y_bounds[1] - y_bounds[0]
 
-    def tell(self, x: float, y: Float | Sequence[Float] | np.ndarray) -> None:
+    def tell(self, x: float, y: Value) -> None:
         if x in self.data:
             # The point is already evaluated before
             return
@@ -620,13 +709,8 @@ class Learner1D(BaseLearner):
 
     def tell_many(
         self,
-        xs: Sequence[Float] | np.ndarray,
-        ys: (
-            Sequence[Float]
-            | Sequence[Sequence[Float]]
-            | Sequence[np.ndarray]
-            | np.ndarray
-        ),
+        xs: Sequence[float] | NDArray[Any],
+        ys: Sequence[Value] | NDArray[Any],
         *,
         force: bool = False,
     ) -> None:
@@ -655,13 +739,14 @@ class Learner1D(BaseLearner):
         # Update scale
         self._bbox[0] = [points_combined.min(), points_combined.max()]
         self._bbox[1] = [values.min(axis=0), values.max(axis=0)]
-        self._scale[0] = self._bbox[0][1] - self._bbox[0][0]
+        x_bounds = cast("list[float]", self._bbox[0])
+        self._scale[0] = x_bounds[1] - x_bounds[0]
         self._scale[1] = np.max(self._bbox[1][1] - self._bbox[1][0])
         self._oldscale = deepcopy(self._scale)
 
         # Find the intervals for which the losses should be calculated.
         intervals, intervals_combined = (
-            [(x_m, x_r) for x_m, (x_l, x_r) in neighbors.items()][:-1]
+            [(x_m, cast(float, x_r)) for x_m, (_, x_r) in neighbors.items()][:-1]
             for neighbors in (self.neighbors, self.neighbors_combined)
         )
 
@@ -671,7 +756,7 @@ class Learner1D(BaseLearner):
             self.losses[ival] = self._get_loss_in_interval(*ival)
 
         # List with "real" intervals that have interpolated intervals inside
-        to_interpolate: list[tuple[Real, Real]] = []
+        to_interpolate: list[Interval] = []
 
         self.losses_combined = loss_manager(self._scale[0])
         for ival in intervals_combined:
@@ -685,7 +770,7 @@ class Learner1D(BaseLearner):
                 self.losses_combined[ival] = np.inf
                 x_left, x_right = ival
                 a, b = to_interpolate[-1] if to_interpolate else (None, None)
-                if b == x_left and (a, b) not in self.losses:
+                if a is not None and b == x_left and (a, b) not in self.losses:
                     # join (a, b) and (x_left, x_right) → (a, x_right)
                     to_interpolate[-1] = (a, x_right)
                 else:
@@ -707,7 +792,7 @@ class Learner1D(BaseLearner):
 
         return points, loss_improvements
 
-    def _missing_bounds(self) -> list[Real]:
+    def _missing_bounds(self) -> list[float]:
         missing_bounds = []
         for b in copy(self.__missing_bounds):
             if b in self.data:
@@ -741,7 +826,7 @@ class Learner1D(BaseLearner):
             a, b = self.bounds
             return np.linspace(a, b, n).tolist(), [np.inf] * n
 
-        quals = loss_manager(self._scale[0])
+        quals: ItemSortedDict[_Qual, float] = loss_manager(self._scale[0])
         if len(missing_bounds) > 0:
             # There is at least one point in between the bounds.
             all_points = list(self.data.keys()) + list(self.pending_points)
@@ -772,8 +857,8 @@ class Learner1D(BaseLearner):
                 quals[(ival[0], ival[1], 2)] = loss_ival / 2
             else:
                 quals.pop(qual, None)
-                *xs, n = qual
-                quals[(*xs, n + 1)] = loss_qual * n / (n + 1)
+                x_l, x_r, n = qual
+                quals[x_l, x_r, n + 1] = loss_qual * n / (n + 1)
 
         points = list(
             itertools.chain.from_iterable(
@@ -794,12 +879,12 @@ class Learner1D(BaseLearner):
         return points, loss_improvements
 
     def _loss(
-        self, mapping: dict[Interval, float], ival: Interval
-    ) -> tuple[float, Interval]:
+        self, mapping: Mapping[_IntervalKey, float], ival: _IntervalKey
+    ) -> tuple[float, Interval | _Qual]:
         loss = mapping[ival]
         return finite_loss(ival, loss, self._scale[0])
 
-    def plot(self, *, scatter_or_line: str = "scatter"):
+    def plot(self, *, scatter_or_line: str = "scatter") -> holoviews.Overlay:
         """Returns a plot of the evaluated data.
 
         Parameters
@@ -839,15 +924,17 @@ class Learner1D(BaseLearner):
         self.losses_combined = deepcopy(self.losses)
         self.neighbors_combined = deepcopy(self.neighbors)
 
-    def _get_data(self) -> dict[float, float]:
+    def _get_data(self) -> _StoredData:
         return self.data
 
-    def _set_data(self, data: dict[float, float]) -> None:
+    def _set_data(self, data: _StoredData) -> None:
         if data:
-            xs, ys = zip(*data.items())
+            # Each learner restores only its own representation of the data.
+            values = cast("Mapping[float, Value]", data)
+            xs, ys = zip(*values.items())
             self.tell_many(xs, ys)
 
-    def __getstate__(self):
+    def __getstate__(self) -> _PickleState:
         return (
             cloudpickle.dumps(self.function),
             tuple(self.bounds),
@@ -857,25 +944,28 @@ class Learner1D(BaseLearner):
             self._get_data(),
         )
 
-    def __setstate__(self, state):
-        function, bounds, loss_per_interval, losses, losses_combined, data = state
-        function = cloudpickle.loads(function)
-        self.__init__(function, bounds, loss_per_interval)
+    def __setstate__(self, state: _PickleState) -> None:
+        function_bytes, bounds, loss_per_interval, losses, losses_combined, data = state
+        function = cloudpickle.loads(function_bytes)
+        # Retain virtual dispatch for AverageLearner1D and other subclasses.
+        cast(Any, self).__init__(function, bounds, loss_per_interval)
         self._set_data(data)
         self.losses.update(losses)
         self.losses_combined.update(losses_combined)
 
 
-def loss_manager(x_scale: float) -> ItemSortedDict[Interval, float]:
-    def sort_key(ival, loss):
-        loss, ival = finite_loss(ival, loss, x_scale)
-        return -loss, ival
+def loss_manager(x_scale: float) -> ItemSortedDict[_IntervalKey, float]:
+    def sort_key(ival: _IntervalKey, loss: float) -> tuple[float, Interval | _Qual]:
+        finite, key = finite_loss(ival, loss, x_scale)
+        return -finite, key
 
     sorted_dict = ItemSortedDict(sort_key)
     return sorted_dict
 
 
-def finite_loss(ival: Interval, loss: float, x_scale: float) -> tuple[float, Interval]:
+def finite_loss(
+    ival: Interval | _Qual, loss: float, x_scale: float
+) -> tuple[float, Interval | _Qual]:
     """Get the so-called finite_loss of an interval in order to be able to
     sort intervals that have infinite loss."""
     # If the loss is infinite we return the
@@ -885,7 +975,7 @@ def finite_loss(ival: Interval, loss: float, x_scale: float) -> tuple[float, Int
         if len(ival) == 3:
             # Used when constructing quals. Last item is
             # the number of points inside the qual.
-            loss /= ival[2]  # type: ignore[misc]
+            loss /= ival[2]
 
     # We round the loss to 12 digits such that losses
     # are equal up to numerical precision will be considered

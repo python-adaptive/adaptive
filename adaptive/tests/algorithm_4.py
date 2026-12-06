@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 from fractions import Fraction
+from typing import cast
 
 import numpy as np
 from numpy.testing import assert_allclose
 from scipy.linalg import inv, norm
-
-from adaptive.types import Real
 
 eps = np.spacing(1)
 
@@ -234,18 +233,18 @@ class DivergentIntegralError(ValueError):
 class _Interval:
     __slots__ = ["a", "b", "c", "fx", "igral", "err", "depth", "rdepth", "ndiv", "c00"]
 
-    a: Real
-    b: Real
+    a: float
+    b: float
     c: np.ndarray
     fx: np.ndarray
-    igral: Real
-    err: Real
+    igral: float
+    err: float
     depth: int
     rdepth: int
     ndiv: int
-    c00: Real
+    c00: float
 
-    def __init__(self, a: Real, b: Real, depth: int, rdepth: int) -> None:
+    def __init__(self, a: float, b: float, depth: int, rdepth: int) -> None:
         self.a = a
         self.b = b
         self.depth = depth
@@ -273,11 +272,11 @@ class _Interval:
         c_diff = np.zeros(max(len(c_old), len(c_new)))
         c_diff[: len(c_old)] = c_old
         c_diff[: len(c_new)] -= c_new
-        c_diff = norm(c_diff)
+        error = cast(float, norm(c_diff))
         w = self.b - self.a
         self.igral = w * c_new[0] * sqrt_one_half
-        self.err = w * c_diff
-        return c_diff
+        self.err = w * error
+        return error
 
     def split(
         self, f: Callable
@@ -306,7 +305,7 @@ class _Interval:
 
         return ivals, nr_points
 
-    def refine(self, f: Callable) -> tuple[np.ndarray, bool, int]:
+    def refine(self, f: Callable) -> tuple[np.ndarray, bool | np.bool_, int]:
         """Increase degree of interval."""
         self.depth = depth = self.depth + 1
         points = self.points()
@@ -360,6 +359,7 @@ def algorithm_4(
     err_excess: float = 0
     i_max: int = 0
 
+    split: bool | np.bool_
     for _ in range(N_loops):
         if ivals[i_max].depth == 3:
             split = True
@@ -451,7 +451,7 @@ def f21(x: float | np.ndarray) -> float | np.ndarray:
 
 
 def f63(x: float | np.ndarray, alpha: float, beta: float) -> float | np.ndarray:
-    return abs(x - beta) ** alpha
+    return cast("float | np.ndarray", abs(x - beta)) ** alpha
 
 
 def F63(x, alpha, beta):
@@ -459,7 +459,7 @@ def F63(x, alpha, beta):
 
 
 def fdiv(x: float | np.ndarray) -> float | np.ndarray:
-    return abs(x - 0.987654321) ** -1.1
+    return cast("float | np.ndarray", abs(x - 0.987654321)) ** -1.1
 
 
 def f_one_with_nan(x):

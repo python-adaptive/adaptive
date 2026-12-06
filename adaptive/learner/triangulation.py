@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 from collections import Counter
-from collections.abc import Iterable, Sized
+from collections.abc import Iterable, Iterator, Sequence, Sized
 from itertools import chain, combinations
 from math import factorial, sqrt
+from typing import Any, TypeAlias, overload
 
 import numpy as np
+import numpy.typing as npt
 import scipy.spatial
 from numpy import abs as np_abs
 from numpy import (
@@ -23,8 +27,16 @@ from numpy import sum as np_sum
 from numpy.linalg import det as ndet
 from numpy.linalg import matrix_rank, norm, slogdet, solve
 
+_Point: TypeAlias = tuple[float, ...]
+_PointLike: TypeAlias = Sequence[float] | npt.NDArray[Any]
+_PointsLike: TypeAlias = Sequence[_PointLike] | npt.NDArray[Any]
+_Simplex: TypeAlias = tuple[int, ...]
+_SimplexSet: TypeAlias = set[_Simplex]
+_SimplexLike: TypeAlias = Sequence[int] | npt.NDArray[np.integer[Any]]
+_Circle: TypeAlias = tuple[_Point, float]
 
-def fast_norm(v):
+
+def fast_norm(v: _PointLike) -> float:
     """Take the vector norm for len 2, 3 vectors.
     Defaults to a square root of the dot product for larger vectors.
 
@@ -42,7 +54,9 @@ def fast_norm(v):
     return sqrt(dot(v, v))
 
 
-def fast_2d_point_in_simplex(point, simplex, eps=1e-8):
+def fast_2d_point_in_simplex(
+    point: _PointLike, simplex: _PointsLike, eps: float = 1e-8
+) -> bool | np.bool_:
     (p0x, p0y), (p1x, p1y), (p2x, p2y) = simplex
     px, py = point
 
@@ -56,7 +70,9 @@ def fast_2d_point_in_simplex(point, simplex, eps=1e-8):
     return (t >= -eps) and (s + t <= 1 + eps)
 
 
-def point_in_simplex(point, simplex, eps=1e-8):
+def point_in_simplex(
+    point: _PointLike, simplex: _PointsLike, eps: float = 1e-8
+) -> bool | np.bool_:
     if len(point) == 2:
         return fast_2d_point_in_simplex(point, simplex, eps)
 
@@ -67,7 +83,7 @@ def point_in_simplex(point, simplex, eps=1e-8):
     return all(alpha > -eps) and sum(alpha) < 1 + eps
 
 
-def fast_2d_circumcircle(points):
+def fast_2d_circumcircle(points: _PointsLike) -> _Circle:
     """Compute the center and radius of the circumscribed circle of a triangle
 
     Parameters
@@ -103,7 +119,7 @@ def fast_2d_circumcircle(points):
     return (x + points[0][0], y + points[0][1]), radius
 
 
-def fast_3d_circumcircle(points):
+def fast_3d_circumcircle(points: _PointsLike) -> _Circle:
     """Compute the center and radius of the circumscribed sphere of a simplex.
 
     Parameters
@@ -143,7 +159,7 @@ def fast_3d_circumcircle(points):
     return center, radius
 
 
-def fast_det(matrix):
+def fast_det(matrix: _PointsLike) -> float:
     matrix = asarray(matrix, dtype=float)
     if matrix.shape == (2, 2):
         return matrix[0][0] * matrix[1][1] - matrix[1][0] * matrix[0][1]
@@ -154,7 +170,7 @@ def fast_det(matrix):
         return ndet(matrix)
 
 
-def circumsphere(pts):
+def circumsphere(pts: _PointsLike) -> _Circle:
     """Compute the center and radius of a N dimension sphere which touches each point in pts.
 
     Parameters
@@ -202,7 +218,7 @@ def circumsphere(pts):
     return tuple(center), radius
 
 
-def orientation(face, origin):
+def orientation(face: _PointsLike, origin: _PointLike) -> float:
     """Compute the orientation of the face with respect to a point, origin.
 
     Parameters
@@ -228,11 +244,11 @@ def orientation(face, origin):
     return sign
 
 
-def is_iterable_and_sized(obj):
+def is_iterable_and_sized(obj: object) -> bool:
     return isinstance(obj, Iterable) and isinstance(obj, Sized)
 
 
-def simplex_volume_in_embedding(vertices) -> float:
+def simplex_volume_in_embedding(vertices: _PointsLike) -> float:
     """Calculate the volume of a simplex in a higher dimensional embedding.
     That is: dim > len(vertices) - 1. For example if you would like to know the
     surface area of a triangle in a 3d space.
@@ -315,7 +331,7 @@ class Triangulation:
         or more simplices in the
     """
 
-    def __init__(self, coords):
+    def __init__(self, coords: _PointsLike) -> None:
         if not is_iterable_and_sized(coords):
             raise TypeError("Please provide a 2-dimensional list of points")
         coords = list(coords)
@@ -335,45 +351,61 @@ class Triangulation:
         if len(coords) < dim + 1:
             raise ValueError("Please provide at least one simplex")
 
-        coords = list(map(tuple, coords))
-        vectors = subtract(coords[1:], coords[0])
+        points = list(map(tuple, coords))
+        vectors = subtract(points[1:], points[0])
         if matrix_rank(vectors) < dim:
             raise ValueError(
                 "Initial simplex has zero volumes (the points are linearly dependent)"
             )
 
-        self.vertices = list(coords)
-        self.simplices = set()
+        self.vertices: list[_Point] = list(points)
+        self.simplices: _SimplexSet = set()
         # initialise empty set for each vertex
-        self.vertex_to_simplices = [set() for _ in coords]
+        self.vertex_to_simplices: list[_SimplexSet] = [set() for _ in points]
 
         # find a Delaunay triangulation to start with, then we will throw it
         # away and continue with our own algorithm
-        initial_tri = scipy.spatial.Delaunay(coords)
+        initial_tri = scipy.spatial.Delaunay(points)
         for simplex in initial_tri.simplices:
             self.add_simplex(simplex)
 
-    def delete_simplex(self, simplex):
+    def delete_simplex(self, simplex: Iterable[int]) -> None:
         simplex = tuple(sorted(simplex))
         self.simplices.remove(simplex)
         for vertex in simplex:
             self.vertex_to_simplices[vertex].remove(simplex)
 
-    def add_simplex(self, simplex):
+    def add_simplex(self, simplex: Iterable[int]) -> None:
         simplex = tuple(sorted(simplex))
         self.simplices.add(simplex)
         for vertex in simplex:
             self.vertex_to_simplices[vertex].add(simplex)
 
-    def get_vertices(self, indices):
+    @overload
+    def get_vertices(self, indices: Iterable[int]) -> list[_Point]: ...
+
+    @overload
+    def get_vertices(self, indices: Iterable[int | None]) -> list[_Point | None]: ...
+
+    def get_vertices(
+        self, indices: Iterable[int | None]
+    ) -> list[_Point] | list[_Point | None]:
         return [self.get_vertex(i) for i in indices]
 
-    def get_vertex(self, index):
+    @overload
+    def get_vertex(self, index: int) -> _Point: ...
+
+    @overload
+    def get_vertex(self, index: None) -> None: ...
+
+    def get_vertex(self, index: int | None) -> _Point | None:
         if index is None:
             return None
         return self.vertices[index]
 
-    def get_reduced_simplex(self, point, simplex, eps=1e-8) -> list:
+    def get_reduced_simplex(
+        self, point: _PointLike, simplex: _SimplexLike, eps: float = 1e-8
+    ) -> list[int]:
         """Check whether vertex lies within a simplex.
 
         Returns
@@ -398,11 +430,13 @@ class Triangulation:
 
         return [simplex[i] for i in result]
 
-    def point_in_simplex(self, point, simplex, eps=1e-8):
+    def point_in_simplex(
+        self, point: _PointLike, simplex: Iterable[int], eps: float = 1e-8
+    ) -> bool | np.bool_:
         vertices = self.get_vertices(simplex)
         return point_in_simplex(point, vertices, eps)
 
-    def locate_point(self, point):
+    def locate_point(self, point: _PointLike) -> _Simplex:
         """Find to which simplex the point belongs.
 
         Return indices of the simplex containing the point.
@@ -414,10 +448,15 @@ class Triangulation:
         return ()
 
     @property
-    def dim(self):
+    def dim(self) -> int:
         return len(self.vertices[0])
 
-    def faces(self, dim=None, simplices=None, vertices=None):
+    def faces(
+        self,
+        dim: int | None = None,
+        simplices: Iterable[Iterable[int]] | None = None,
+        vertices: Iterable[int] | None = None,
+    ) -> Iterator[_Simplex]:
         """Iterator over faces of a simplex or vertex sequence."""
         if dim is None:
             dim = self.dim
@@ -438,11 +477,11 @@ class Triangulation:
         else:
             return faces
 
-    def containing(self, face):
+    def containing(self, face: Iterable[int]) -> _SimplexSet:
         """Simplices containing a face."""
         return set.intersection(*(self.vertex_to_simplices[i] for i in face))
 
-    def _extend_hull(self, new_vertex, eps=1e-8):
+    def _extend_hull(self, new_vertex: _Point, eps: float = 1e-8) -> _SimplexSet:
         # count multiplicities in order to get all hull faces
         multiplicities = Counter(face for face in self.faces())
         hull_faces = [face for face, count in multiplicities.items() if count == 1]
@@ -482,7 +521,9 @@ class Triangulation:
 
         return new_simplices
 
-    def circumscribed_circle(self, simplex, transform):
+    def circumscribed_circle(
+        self, simplex: Iterable[int], transform: _PointsLike
+    ) -> _Circle:
         """Compute the center and radius of the circumscribed circle of a simplex.
 
         Parameters
@@ -498,7 +539,9 @@ class Triangulation:
         pts = dot(self.get_vertices(simplex), transform)
         return circumsphere(pts)
 
-    def point_in_cicumcircle(self, pt_index, simplex, transform):
+    def point_in_cicumcircle(
+        self, pt_index: int, simplex: Iterable[int], transform: _PointsLike
+    ) -> bool | np.bool_:
         # return self.fast_point_in_circumcircle(pt_index, simplex, transform)
         eps = 1e-8
 
@@ -508,10 +551,15 @@ class Triangulation:
         return norm(center - pt) < (radius * (1 + eps))
 
     @property
-    def default_transform(self):
+    def default_transform(self) -> npt.NDArray[np.float64]:
         return eye(self.dim)
 
-    def bowyer_watson(self, pt_index, containing_simplex=None, transform=None):
+    def bowyer_watson(
+        self,
+        pt_index: int,
+        containing_simplex: _Simplex | None = None,
+        transform: _PointsLike | None = None,
+    ) -> tuple[_SimplexSet, _SimplexSet]:
         """Modified Bowyer-Watson point adding algorithm.
 
         Create a hole in the triangulation around the new point,
@@ -529,8 +577,8 @@ class Triangulation:
         new_simplices : set of tuples
             Simplices that have been added
         """
-        queue = set()
-        done_simplices = set()
+        queue: _SimplexSet = set()
+        done_simplices: _SimplexSet = set()
 
         transform = self.default_transform if transform is None else transform
 
@@ -578,10 +626,10 @@ class Triangulation:
 
         return deleted_simplices, new_simplices
 
-    def _simplex_is_almost_flat(self, simplex):
+    def _simplex_is_almost_flat(self, simplex: Iterable[int]) -> bool | np.bool_:
         return self._relative_volume(simplex) < 1e-8
 
-    def _relative_volume(self, simplex):
+    def _relative_volume(self, simplex: Iterable[int]) -> float:
         """Compute the volume of a simplex divided by the average (Manhattan)
         distance of its vertices. The advantage of this is that the relative
         volume is only dependent on the shape of the simplex and not on the
@@ -592,7 +640,12 @@ class Triangulation:
         average_edge_length = mean(np_abs(vectors))
         return self.volume(simplex) / (average_edge_length**self.dim)
 
-    def add_point(self, point, simplex=None, transform=None):
+    def add_point(
+        self,
+        point: _PointLike,
+        simplex: _Simplex | None = None,
+        transform: _PointsLike | None = None,
+    ) -> tuple[_SimplexSet, _SimplexSet]:
         """Add a new vertex and create simplices as appropriate.
 
         Parameters
@@ -630,10 +683,8 @@ class Triangulation:
             if not reduced_simplex:
                 self.vertex_to_simplices.pop()  # revert adding vertex
                 raise ValueError("Point lies outside of the specified simplex.")
-            else:
-                simplex = reduced_simplex
 
-        if len(simplex) == 1:
+        if len(reduced_simplex) == 1:
             self.vertex_to_simplices.pop()  # revert adding vertex
             raise ValueError("Point already in triangulation.")
         else:
@@ -641,16 +692,16 @@ class Triangulation:
             self.vertices.append(point)
             return self.bowyer_watson(pt_index, actual_simplex, transform)
 
-    def volume(self, simplex):
+    def volume(self, simplex: Iterable[int]) -> float:
         prefactor = factorial(self.dim)
         vertices = array(self.get_vertices(simplex))
         vectors = vertices[1:] - vertices[0]
         return float(abs(fast_det(vectors)) / prefactor)
 
-    def volumes(self):
+    def volumes(self) -> list[float]:
         return [self.volume(sim) for sim in self.simplices]
 
-    def reference_invariant(self):
+    def reference_invariant(self) -> bool:
         """vertex_to_simplices and simplices are compatible."""
         for vertex in range(len(self.vertices)):
             if any(vertex not in tri for tri in self.vertex_to_simplices[vertex]):
@@ -660,30 +711,32 @@ class Triangulation:
                 return False
         return True
 
-    def vertex_invariant(self, vertex):
+    def vertex_invariant(self, vertex: int) -> bool:
         """Simplices originating from a vertex don't overlap."""
         raise NotImplementedError
 
-    def get_neighbors_from_vertices(self, simplex):
+    def get_neighbors_from_vertices(self, simplex: Iterable[int]) -> _SimplexSet:
         return set.union(*[self.vertex_to_simplices[p] for p in simplex])
 
-    def get_face_sharing_neighbors(self, neighbors, simplex):
+    def get_face_sharing_neighbors(
+        self, neighbors: Iterable[_Simplex], simplex: Iterable[int]
+    ) -> _SimplexSet:
         """Keep only the simplices sharing a whole face with simplex."""
         return {
             simpl for simpl in neighbors if len(set(simpl) & set(simplex)) == self.dim
         }  # they share a face
 
-    def get_simplices_attached_to_points(self, indices):
+    def get_simplices_attached_to_points(self, indices: Iterable[int]) -> _SimplexSet:
         # Get all simplices that share at least a point with the simplex
         neighbors = self.get_neighbors_from_vertices(indices)
         return self.get_face_sharing_neighbors(neighbors, indices)
 
-    def get_opposing_vertices(self, simplex):
+    def get_opposing_vertices(self, simplex: _Simplex) -> tuple[int | None, ...]:
         if simplex not in self.simplices:
             raise ValueError("Provided simplex is not part of the triangulation")
         neighbors = self.get_simplices_attached_to_points(simplex)
 
-        def find_opposing_vertex(vertex):
+        def find_opposing_vertex(vertex: int) -> int | None:
             # find the simplex:
             simp = next((x for x in neighbors if vertex not in x), None)
             if simp is None:
@@ -696,7 +749,7 @@ class Triangulation:
         return result
 
     @property
-    def hull(self):
+    def hull(self) -> set[int]:
         """Compute hull from triangulation.
 
         Parameters
@@ -720,13 +773,15 @@ class Triangulation:
         hull = {point for face, count in counts.items() if count == 1 for point in face}
         return hull
 
-    def convex_invariant(self, vertex):
+    def convex_invariant(self, vertex: int) -> bool:
         """Hull is convex."""
         raise NotImplementedError
 
 
 class FakeDelaunay(scipy.spatial.Delaunay):
-    def __init__(self, vertices, simplices):
+    def __init__(
+        self, vertices: _PointsLike, simplices: Sequence[_Simplex] | _SimplexSet
+    ) -> None:
         """
         Throw in a Triangulation object, and receive a brandnew
         scipy.spatial.Delaunay
@@ -754,7 +809,7 @@ class FakeDelaunay(scipy.spatial.Delaunay):
         # now the hard part: finding the neighbours
         self.neighbors = -np.ones_like(self.simplices)  # set all to -1
 
-        faces_dict = {}
+        faces_dict: dict[_Simplex, tuple[int, int]] = {}
         for n, simplex in enumerate(self.simplices):
             simplex = tuple(simplex)
             for i, _point in enumerate(simplex):

@@ -6,15 +6,23 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from copy import deepcopy
 from math import hypot
+from typing import TYPE_CHECKING, Any, Self, TypeAlias, cast
 
 import numpy as np
 import scipy.stats
-from sortedcollections import ItemSortedDict
-from sortedcontainers import SortedDict
+from numpy.typing import NDArray
 
-from adaptive.learner.learner1D import Learner1D, _get_intervals
+from adaptive.learner.learner1D import (
+    Interval,
+    IntervalLoss,
+    ItemSortedDict,
+    Learner1D,
+    SortedDict,
+    _get_intervals,
+    _SampleData,
+    _StoredData,
+)
 from adaptive.notebook_integration import ensure_holoviews
-from adaptive.types import Int, Real
 from adaptive.utils import assign_defaults, partial_function_from_dataframe
 
 try:
@@ -25,8 +33,12 @@ try:
 except ModuleNotFoundError:
     with_pandas = False
 
-Point = tuple[int, Real]
-Points = list[Point]
+if TYPE_CHECKING:
+    import holoviews
+
+Point: TypeAlias = tuple[int, float]
+Points: TypeAlias = list[Point]
+ScalarIntervalLoss: TypeAlias = Callable[[Sequence[float], Sequence[float]], float]
 
 __all__: list[str] = ["AverageLearner1D"]
 
@@ -74,19 +86,25 @@ class AverageLearner1D(Learner1D):
         [self.data[x] - min_error, self.data[x] + min_error].
     """
 
+    # The public sampling interface uses (seed, x) rather than x, while
+    # the inherited interval calculations still use the real coordinate x.
+    if TYPE_CHECKING:
+        function: Callable[[Point], float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+        pending_points: set[Point]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+        data: dict[float, float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
+
     def __init__(
         self,
-        function: Callable[[tuple[int, Real]], Real],
-        bounds: tuple[Real, Real],
-        loss_per_interval: None
-        | (Callable[[Sequence[Real], Sequence[Real]], float]) = None,
+        function: Callable[[Point], float],
+        bounds: tuple[float, float],
+        loss_per_interval: ScalarIntervalLoss | None = None,
         delta: float = 0.2,
         alpha: float = 0.005,
         neighbor_sampling: float = 0.3,
         min_samples: int = 50,
         max_samples: int = sys.maxsize,
         min_error: float = 0,
-    ):
+    ) -> None:
         if not (0 < delta <= 1):
             raise ValueError("Learner requires 0 < delta <= 1.")
         if not (0 < alpha <= 1):
@@ -98,7 +116,13 @@ class AverageLearner1D(Learner1D):
         if min_samples > max_samples:
             raise ValueError("max_samples should be larger than min_samples.")
 
-        super().__init__(function, bounds, loss_per_interval)  # type: ignore[arg-type]
+        # The shared initializer only stores the function; the loss is
+        # evaluated on scalar means, never on vector-valued observations.
+        super().__init__(
+            cast("Callable[[float], float]", function),
+            bounds,
+            cast("IntervalLoss | None", loss_per_interval),
+        )
 
         self.delta = delta
         self.alpha = alpha
@@ -109,34 +133,37 @@ class AverageLearner1D(Learner1D):
 
         # Contains all samples f(x) for each
         # point x in the form {x0: {0: f_0(x0), 1: f_1(x0), ...}, ...}
-        self._data_samples: SortedDict[float, dict[int, Real]] = SortedDict()
+        self._data_samples: SortedDict[float, dict[int, float]] = SortedDict()
         # Contains the number of samples taken
         # at each point x in the form {x0: n0, x1: n1, ...}
-        self._number_samples = SortedDict()
+        self._number_samples: SortedDict[float, int] = SortedDict()
         # This set contains the points x that have less than min_samples
         # samples or less than a (neighbor_sampling*100)% of their neighbors
-        self._undersampled_points: set[Real] = set()
+        self._undersampled_points: set[float] = set()
         # Contains the error in the estimate of the
         # mean at each point x in the form {x0: error(x0), ...}
-        self.error: dict[Real, float] = decreasing_dict()
+        self.error = decreasing_dict()
         #  Distance between two neighboring points in the
         # form {xi: ((xii-xi)^2 + (yii-yi)^2)^0.5, ...}
-        self._distances: dict[Real, float] = decreasing_dict()
+        self._distances = decreasing_dict()
         # {xii: error[xii]/min(_distances[xi], _distances[xii], ...}
-        self.rescaled_error: ItemSortedDict[Real, float] = decreasing_dict()
+        self.rescaled_error = decreasing_dict()
 
-    def new(self) -> AverageLearner1D:
+    def new(self) -> Self:
         """Create a copy of `~adaptive.AverageLearner1D` without the data."""
-        return AverageLearner1D(
-            self.function,
-            self.bounds,
-            self.loss_per_interval,  # type: ignore[arg-type]
-            self.delta,
-            self.alpha,
-            self.neighbor_sampling,
-            self.min_samples,
-            self.max_samples,
-            self.min_error,
+        return cast(
+            "Self",
+            AverageLearner1D(
+                self.function,
+                self.bounds,
+                self.loss_per_interval,
+                self.delta,
+                self.alpha,
+                self.neighbor_sampling,
+                self.min_samples,
+                self.max_samples,
+                self.min_error,
+            ),
         )
 
     @property
@@ -150,7 +177,7 @@ class AverageLearner1D(Learner1D):
             return 0
         return min(self._number_samples.values())
 
-    def to_numpy(self, mean: bool = False) -> np.ndarray:
+    def to_numpy(self, mean: bool = False) -> NDArray[Any]:
         if mean:
             return super().to_numpy()
         else:
@@ -162,7 +189,7 @@ class AverageLearner1D(Learner1D):
                 ]
             )
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         mean: bool = False,
         with_default_function_args: bool = True,
@@ -199,11 +226,12 @@ class AverageLearner1D(Learner1D):
         """
         if not with_pandas:
             raise ImportError("pandas is not installed.")
+        data: list[tuple[float, float]] | list[tuple[int, float, float]]
         if mean:
-            data: list[tuple[Real, Real]] = sorted(self.data.items())
+            data = sorted(self.data.items())
             columns = [x_name, y_name]
         else:
-            data: list[tuple[int, Real, Real]] = [  # type: ignore[no-redef]
+            data = [
                 (seed, x, y)
                 for x, seed_y in sorted(self._data_samples.items())
                 for seed, y in sorted(seed_y.items())
@@ -216,7 +244,7 @@ class AverageLearner1D(Learner1D):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -224,7 +252,7 @@ class AverageLearner1D(Learner1D):
         seed_name: str = "seed",
         x_name: str = "x",
         y_name: str = "y",
-    ):
+    ) -> None:
         """Load data from a `pandas.DataFrame`.
 
         If ``with_default_function_args`` is True, then ``learner.function``'s
@@ -250,13 +278,13 @@ class AverageLearner1D(Learner1D):
         # Were using zip instead of df[[seed_name, x_name]].values because that will
         # make the seeds into floats
         seed_x = list(zip(df[seed_name].values.tolist(), df[x_name].values.tolist()))
-        self.tell_many(seed_x, df[y_name].values)
+        self.tell_many(seed_x, cast("Sequence[float]", df[y_name].values))
         if with_default_function_args:
             self.function = partial_function_from_dataframe(
                 self.function, df, function_prefix
             )
 
-    def ask(self, n: int, tell_pending: bool = True) -> tuple[Points, list[float]]:  # type: ignore[override]
+    def ask(self, n: int, tell_pending: bool = True) -> tuple[Points, list[float]]:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         """Return 'n' points that are expected to maximally reduce the loss."""
         # If some point is undersampled, resample it
         if len(self._undersampled_points):
@@ -285,7 +313,7 @@ class AverageLearner1D(Learner1D):
 
         return points, loss_improvements
 
-    def _ask_for_more_samples(self, x: Real, n: int) -> tuple[Points, list[float]]:
+    def _ask_for_more_samples(self, x: float, n: int) -> tuple[Points, list[float]]:
         """When asking for n points, the learner returns n times an existing point
         to be resampled, since in general n << min_samples and this point will
         need to be resampled many more times"""
@@ -311,16 +339,16 @@ class AverageLearner1D(Learner1D):
         points, (loss_improvement,) = self._ask_points_without_adding(1)
         seed_points = list(zip(range(n), n * points))
         loss_improvements = [loss_improvement / n] * n
-        return seed_points, loss_improvements  # type: ignore[return-value]
+        return seed_points, loss_improvements
 
-    def tell_pending(self, seed_x: Point) -> None:  # type: ignore[override]
+    def tell_pending(self, seed_x: Point) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         _, x = seed_x
         self.pending_points.add(seed_x)
         if x not in self.data:
             self._update_neighbors(x, self.neighbors_combined)
             self._update_losses(x, real=False)
 
-    def tell(self, seed_x: Point, y: Real) -> None:  # type: ignore[override]
+    def tell(self, seed_x: Point, y: float) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         seed, x = seed_x
         if y is None:
             raise TypeError(
@@ -336,7 +364,7 @@ class AverageLearner1D(Learner1D):
             self._update_data_structures(seed_x, y, "resampled")
         self.pending_points.discard(seed_x)
 
-    def _update_rescaled_error_in_mean(self, x: Real, point_type: str) -> None:
+    def _update_rescaled_error_in_mean(self, x: float, point_type: str) -> None:
         """Updates ``self.rescaled_error``.
 
         Parameters
@@ -360,7 +388,7 @@ class AverageLearner1D(Learner1D):
                 self.rescaled_error[x_left] = self.error[x_left] / norm
 
         if x_right is None:
-            d_right = dists[x_left]
+            d_right = dists[cast(float, x_left)]
         else:
             d_right = dists[x]
             if x_right in self.rescaled_error:
@@ -373,7 +401,7 @@ class AverageLearner1D(Learner1D):
             norm = min(d_left, d_right)
             self.rescaled_error[x] = self.error[x] / norm
 
-    def _update_data(self, x: Real, y: Real, point_type: str) -> None:
+    def _update_data(self, x: float, y: float, point_type: str) -> None:
         if point_type == "new":
             self.data[x] = y
         elif point_type == "resampled":
@@ -381,7 +409,7 @@ class AverageLearner1D(Learner1D):
             new_average = self.data[x] * n / (n + 1) + y / (n + 1)
             self.data[x] = new_average
 
-    def _update_data_structures(self, seed_x: Point, y: Real, point_type: str) -> None:
+    def _update_data_structures(self, seed_x: Point, y: float, point_type: str) -> None:
         seed, x = seed_x
         if point_type == "new":
             self._data_samples[x] = {seed: y}
@@ -449,7 +477,7 @@ class AverageLearner1D(Learner1D):
                     self._update_interpolated_loss_in_interval(*interval)
                 self._oldscale = deepcopy(self._scale)
 
-    def _update_distances(self, x: Real) -> None:
+    def _update_distances(self, x: float) -> None:
         x_left, x_right = self.neighbors[x]
         y = self.data[x]
         if x_left is not None:
@@ -457,7 +485,7 @@ class AverageLearner1D(Learner1D):
         if x_right is not None:
             self._distances[x] = hypot((x_right - x), (self.data[x_right] - y))
 
-    def _update_losses_resampling(self, x: Real, real=True) -> None:
+    def _update_losses_resampling(self, x: float, real: bool = True) -> None:
         """Update all losses that depend on x, whenever the new point is a re-sampled point."""
         # (x_left, x_right) are the "real" neighbors of 'x'.
         x_left, x_right = self._find_neighbors(x, self.neighbors)
@@ -471,6 +499,8 @@ class AverageLearner1D(Learner1D):
         elif x_left is not None and x_right is not None:
             # 'x' happens to be in between two real points,
             # so we can interpolate the losses.
+            # Combined neighbors exist when there are real neighbors.
+            a, b = cast("Interval", (a, b))
             dx = x_right - x_left
             loss = self.losses[x_left, x_right]
             self.losses_combined[a, x] = (x - a) * loss / dx
@@ -486,13 +516,13 @@ class AverageLearner1D(Learner1D):
         if (b is not None) and right_loss_is_unknown:
             self.losses_combined[x, b] = float("inf")
 
-    def _calc_error_in_mean(self, ys: Iterable[Real], y_avg: Real, n: int) -> float:
+    def _calc_error_in_mean(self, ys: Iterable[float], y_avg: float, n: int) -> float:
         variance_in_mean = sum((y - y_avg) ** 2 for y in ys) / (n - 1)
         t_student = scipy.stats.t.ppf(1 - self.alpha, df=n - 1)
         return t_student * (variance_in_mean / n) ** 0.5
 
-    def tell_many(  # type: ignore[override]
-        self, xs: Points | np.ndarray, ys: Sequence[Real] | np.ndarray
+    def tell_many(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
+        self, xs: Sequence[Point] | NDArray[Any], ys: Sequence[float] | NDArray[Any]
     ) -> None:
         # Check that all x are within the bounds
         # TODO: remove this requirement, all other learners add the data
@@ -503,8 +533,9 @@ class AverageLearner1D(Learner1D):
             )
 
         # Create a mapping of points to a list of samples
-        mapping: defaultdict[Real, defaultdict[Int, Real]] = defaultdict(
-            lambda: defaultdict(dict)
+        # We only assign to this inner defaultdict; the factory is not used.
+        mapping: defaultdict[float, dict[int, float]] = defaultdict(
+            lambda: cast("dict[int, float]", defaultdict(dict))
         )
         for (seed, x), y in zip(xs, ys):
             mapping[x][seed] = y
@@ -519,7 +550,7 @@ class AverageLearner1D(Learner1D):
                 # simultaneously, before we move on to a new x
                 self.tell_many_at_point(x, seed_y_mapping)
 
-    def tell_many_at_point(self, x: Real, seed_y_mapping: dict[int, Real]) -> None:
+    def tell_many_at_point(self, x: float, seed_y_mapping: dict[int, float]) -> None:
         """Tell the learner about many samples at a certain location x.
 
         Parameters
@@ -574,15 +605,15 @@ class AverageLearner1D(Learner1D):
                     self._update_interpolated_loss_in_interval(*interval)
                 self._oldscale = deepcopy(self._scale)
 
-    def _get_data(self) -> dict[Real, dict[Int, Real]]:  # type: ignore[override]
+    def _get_data(self) -> _SampleData:
         return self._data_samples
 
-    def _set_data(self, data: dict[Real, dict[Int, Real]]) -> None:  # type: ignore[override]
+    def _set_data(self, data: _StoredData) -> None:
         if data:
-            for x, samples in data.items():
+            for x, samples in cast("_SampleData", data).items():
                 self.tell_many_at_point(x, samples)
 
-    def plot(self):
+    def plot(self) -> holoviews.Overlay:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         """Returns a plot of the evaluated data with error bars.
 
         This is only implemented for scalar functions, i.e., it requires ``vdim=1``.
@@ -612,10 +643,10 @@ class AverageLearner1D(Learner1D):
         return p.redim(x={"range": plot_bounds})
 
 
-def decreasing_dict() -> ItemSortedDict:
+def decreasing_dict() -> ItemSortedDict[float, float]:
     """This initialization orders the dictionary from large to small values"""
 
-    def sorting_rule(key, value):
+    def sorting_rule(key: float, value: float) -> float:
         return -value
 
     return ItemSortedDict(sorting_rule, SortedDict())

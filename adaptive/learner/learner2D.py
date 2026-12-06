@@ -3,19 +3,21 @@ from __future__ import annotations
 import itertools
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence, Sized
 from copy import copy
 from math import sqrt
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeAlias, cast
 
 import cloudpickle
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 from scipy import interpolate
 from scipy.interpolate import CloughTocher2DInterpolator, LinearNDInterpolator
+from scipy.spatial import Delaunay
 
 from adaptive.learner.base_learner import BaseLearner
 from adaptive.learner.triangulation_backend import simplex_volume_in_embedding
 from adaptive.notebook_integration import ensure_holoviews
-from adaptive.types import Bool, Float, Real
 from adaptive.utils import (
     assign_defaults,
     cache_latest,
@@ -30,10 +32,55 @@ try:
 except ModuleNotFoundError:
     with_pandas = False
 
+_Point: TypeAlias = tuple[float, float]
+_PointInput: TypeAlias = (
+    Sequence[float | np.floating | np.integer] | NDArray[np.floating | np.integer]
+)
+_Value: TypeAlias = (
+    float
+    | np.floating
+    | np.integer
+    | Iterable[float]
+    | NDArray[np.floating | np.integer]
+)
+_TriangleLoss: TypeAlias = Callable[
+    [LinearNDInterpolator], NDArray[np.float64] | list[float]
+]
+_State: TypeAlias = tuple[
+    bytes,
+    tuple[_Point, _Point],
+    _TriangleLoss,
+    OrderedDict[_Point, float],
+    dict[_Point, _Value],
+]
+
+if TYPE_CHECKING:
+    from holoviews.core import HoloMap, Overlay
+
+    # The SciPy interpolators expose these attributes at runtime but do not
+    # document them as part of their public interface.
+    class _TriangulationData(Protocol):
+        points: NDArray[np.float64]
+        simplices: NDArray[np.int32]
+        neighbors: NDArray[np.int32]
+
+    class _LinearInterpolatorData(Protocol):
+        tri: _TriangulationData
+        values: NDArray[np.float64]
+
+        def __call__(self, *coords: NDArray[np.float64]) -> NDArray[np.float64]: ...
+
+    class _CloughTocherData(Protocol):
+        grad: NDArray[np.float64]
+
+    class _HasMax(Protocol):
+        def max(self) -> float: ...
+
+
 # Learner2D and helper functions.
 
 
-def deviations(ip: LinearNDInterpolator) -> np.ndarray:
+def deviations(ip: LinearNDInterpolator) -> NDArray[np.float64]:
     """Returns the deviation of the linear estimate.
 
     Is useful when defining custom loss functions.
@@ -47,11 +94,13 @@ def deviations(ip: LinearNDInterpolator) -> np.ndarray:
     deviations : numpy.ndarray
         The deviation per triangle.
     """
-    values = ip.values / (np.ptp(ip.values, axis=0).max() or 1)
-    gradients = CloughTocher2DInterpolator(ip.tri, values, tol=1e-6).grad
+    interp = cast("_LinearInterpolatorData", ip)
+    values = interp.values / (np.max(np.ptp(interp.values, axis=0)) or 1)
+    cubic = CloughTocher2DInterpolator(cast(Delaunay, interp.tri), values, tol=1e-6)
+    gradients = cast("_CloughTocherData", cubic).grad
 
-    simplices = ip.tri.simplices
-    p = ip.tri.points[simplices]
+    simplices = interp.tri.simplices
+    p = interp.tri.points[simplices]
     vs = values[simplices]
     gs = gradients[simplices]
 
@@ -65,7 +114,7 @@ def deviations(ip: LinearNDInterpolator) -> np.ndarray:
     return np.swapaxes(devs, 0, 1)
 
 
-def areas(ip: LinearNDInterpolator) -> np.ndarray:
+def areas(ip: LinearNDInterpolator) -> NDArray[np.float64]:
     """Returns the area per triangle of the triangulation inside
     a `LinearNDInterpolator` instance.
 
@@ -80,13 +129,14 @@ def areas(ip: LinearNDInterpolator) -> np.ndarray:
     areas : numpy.ndarray
         The area per triangle in ``ip.tri``.
     """
-    p = ip.tri.points[ip.tri.simplices]
+    tri = cast("_LinearInterpolatorData", ip).tri
+    p = tri.points[tri.simplices]
     q = p[:, :-1, :] - p[:, -1, None, :]
     areas = abs(q[:, 0, 0] * q[:, 1, 1] - q[:, 0, 1] * q[:, 1, 0]) / 2
     return areas
 
 
-def uniform_loss(ip: LinearNDInterpolator) -> np.ndarray:
+def uniform_loss(ip: LinearNDInterpolator) -> NDArray[np.float64]:
     """Loss function that samples the domain uniformly.
 
     Works with `~adaptive.Learner2D` only.
@@ -119,7 +169,7 @@ def uniform_loss(ip: LinearNDInterpolator) -> np.ndarray:
 
 def resolution_loss_function(
     min_distance: float = 0, max_distance: float = 1
-) -> Callable[[LinearNDInterpolator], np.ndarray]:
+) -> Callable[[LinearNDInterpolator], NDArray[np.float64]]:
     """Loss function that is similar to the `default_loss` function, but you
     can set the maximimum and minimum size of a triangle.
 
@@ -142,7 +192,7 @@ def resolution_loss_function(
     >>> learner = adaptive.Learner2D(f, bounds=[(-1, -1), (1, 1)], loss_per_triangle=loss)
     """
 
-    def resolution_loss(ip):
+    def resolution_loss(ip: LinearNDInterpolator) -> NDArray[np.float64]:
         loss = default_loss(ip)
 
         A = areas(ip)
@@ -158,7 +208,7 @@ def resolution_loss_function(
     return resolution_loss
 
 
-def minimize_triangle_surface_loss(ip: LinearNDInterpolator) -> np.ndarray:
+def minimize_triangle_surface_loss(ip: LinearNDInterpolator) -> NDArray[np.float64]:
     """Loss function that is similar to the distance loss function in the
     `~adaptive.Learner1D`. The loss is the area spanned by the 3D
     vectors of the vertices.
@@ -185,12 +235,15 @@ def minimize_triangle_surface_loss(ip: LinearNDInterpolator) -> np.ndarray:
     ...     loss_per_triangle=minimize_triangle_surface_loss)
     >>>
     """
-    tri = ip.tri
+    interp = cast("_LinearInterpolatorData", ip)
+    tri = interp.tri
     points = tri.points[tri.simplices]
-    values = ip.values[tri.simplices]
-    values = values / (np.ptp(ip.values, axis=0).max() or 1)
+    values = interp.values[tri.simplices]
+    values = values / (np.max(np.ptp(interp.values, axis=0)) or 1)
 
-    def _get_vectors(points):
+    def _get_vectors(
+        points: NDArray[np.float64],
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         delta = points - points[:, -1, :][:, None, :]
         vectors = delta[:, :2, :]
         return vectors[:, 0, :], vectors[:, 1, :]
@@ -204,7 +257,7 @@ def minimize_triangle_surface_loss(ip: LinearNDInterpolator) -> np.ndarray:
     return np.linalg.norm(np.cross(a, b) / 2, axis=1)
 
 
-def default_loss(ip: LinearNDInterpolator) -> np.ndarray:
+def default_loss(ip: LinearNDInterpolator) -> NDArray[np.float64]:
     """Loss function that combines `deviations` and `areas` of the triangles.
 
     Works with `~adaptive.Learner2D` only.
@@ -228,7 +281,7 @@ def thresholded_loss_function(
     lower_threshold: float | None = None,
     upper_threshold: float | None = None,
     priority_factor: float = 0.1,
-) -> Callable[[LinearNDInterpolator], np.ndarray]:
+) -> Callable[[LinearNDInterpolator], NDArray[np.float64]]:
     """
     Factory function to create a custom loss function that deprioritizes
     values above an upper threshold and below a lower threshold.
@@ -251,7 +304,7 @@ def thresholded_loss_function(
         A custom loss function that can be used with Learner2D.
     """
 
-    def custom_loss(ip: LinearNDInterpolator) -> np.ndarray:
+    def custom_loss(ip: LinearNDInterpolator) -> NDArray[np.float64]:
         """Loss function that deprioritizes values outside an upper and lower threshold.
 
         Parameters
@@ -266,8 +319,9 @@ def thresholded_loss_function(
         losses = default_loss(ip)
 
         if lower_threshold is not None or upper_threshold is not None:
-            simplices = ip.tri.simplices
-            values = ip.values[simplices]
+            interp = cast("_LinearInterpolatorData", ip)
+            simplices = interp.tri.simplices
+            values = interp.values[simplices]
             if lower_threshold is not None:
                 mask_lower = (values < lower_threshold).all(axis=(1, -1))
                 if mask_lower.any():
@@ -283,11 +337,15 @@ def thresholded_loss_function(
     return custom_loss
 
 
-def _cross_2d(x, y):
+def _cross_2d(
+    x: NDArray[np.float64], y: NDArray[np.float64]
+) -> NDArray[np.float64] | np.float64:
     return x[..., 0] * y[..., 1] - x[..., 1] * y[..., 0]
 
 
-def choose_point_in_triangle(triangle: np.ndarray, max_badness: int) -> np.ndarray:
+def choose_point_in_triangle(
+    triangle: NDArray[np.float64], max_badness: int
+) -> NDArray[np.float64]:
     """Choose a new point in inside a triangle.
 
     If the ratio of the longest edge of the triangle squared
@@ -313,7 +371,7 @@ def choose_point_in_triangle(triangle: np.ndarray, max_badness: int) -> np.ndarr
     area = 0.5 * _cross_2d(b - a, c - a)
     triangle_roll = np.roll(triangle, 1, axis=0)
     edge_lengths = np.linalg.norm(triangle - triangle_roll, axis=1)
-    i = edge_lengths.argmax()
+    i = np.argmax(edge_lengths)
 
     # We multiply by sqrt(3) / 4 such that a equilateral triangle has badness=1
     badness = (edge_lengths[i] ** 2 / area) * (sqrt(3) / 4)
@@ -324,7 +382,7 @@ def choose_point_in_triangle(triangle: np.ndarray, max_badness: int) -> np.ndarr
     return point
 
 
-def triangle_loss(ip):
+def triangle_loss(ip: LinearNDInterpolator) -> list[float]:
     r"""Computes the average of the volumes of the simplex combined with each
     neighbouring point.
 
@@ -343,18 +401,19 @@ def triangle_loss(ip):
     same result as the `adaptive.LearnerND`\s
     `~adaptive.learner.learnerND.triangle_loss`.
     """
-    tri = ip.tri
+    interp = cast("_LinearInterpolatorData", ip)
+    tri = interp.tri
 
-    def get_neighbors(i, ip):
+    def get_neighbors(i: int, ip: _LinearInterpolatorData) -> NDArray[np.float64]:
         n = np.array([tri.simplices[n] for n in tri.neighbors[i] if n != -1])
         # remove the vertices that are in the simplex
         c = np.setdiff1d(n.reshape(-1), tri.simplices[i])
         return np.concatenate((tri.points[c], ip.values[c]), axis=-1)
 
     simplices = np.concatenate(
-        [tri.points[tri.simplices], ip.values[tri.simplices]], axis=-1
+        [tri.points[tri.simplices], interp.values[tri.simplices]], axis=-1
     )
-    neighbors = [get_neighbors(i, ip) for i in range(len(tri.simplices))]
+    neighbors = [get_neighbors(i, interp) for i in range(len(tri.simplices))]
 
     return [
         sum(simplex_volume_in_embedding(np.vstack([simplex, n])) for n in neighbors[i])
@@ -371,9 +430,8 @@ class Learner2D(BaseLearner):
     function : callable
         The function to learn. Must take a tuple of two real
         parameters and return a real number.
-    bounds : list of 2-tuples
-        A list ``[(a1, b1), (a2, b2)]`` containing bounds,
-        one per dimension.
+    bounds : sequence of pairs
+        Bounds ``[(a1, b1), (a2, b2)]``, one pair per dimension.
     loss_per_triangle : callable, optional
         A function that returns the loss for every triangle.
         If not provided, then a default is used, which uses
@@ -426,11 +484,14 @@ class Learner2D(BaseLearner):
     over each triangle.
     """
 
+    data: dict[_Point, _Value]
+    pending_points: set[_Point]
+
     def __init__(
         self,
-        function: Callable,
-        bounds: tuple[tuple[Real, Real], tuple[Real, Real]],
-        loss_per_triangle: Callable | None = None,
+        function: Callable[[_Point], _Value],
+        bounds: Sequence[Sequence[float | np.floating | np.integer]],
+        loss_per_triangle: _TriangleLoss | None = None,
     ) -> None:
         self.ndim = len(bounds)
         self._vdim: int | None = None
@@ -440,32 +501,33 @@ class Learner2D(BaseLearner):
             (float(bounds[1][0]), float(bounds[1][1])),
         )
         self.data = OrderedDict()
-        self._stack = OrderedDict()
+        self._stack: OrderedDict[_Point, float] = OrderedDict()
         self.pending_points = set()
 
         self.xy_mean = np.mean(self.bounds, axis=1)
         self._xy_scale = np.ptp(self.bounds, axis=1)
-        self.aspect_ratio = 1
+        self.aspect_ratio: float = 1
 
-        self._bounds_points = list(itertools.product(*bounds))
+        self._bounds_points = cast(list[_Point], list(itertools.product(*bounds)))
         self._stack.update(dict.fromkeys(self._bounds_points, np.inf))
-        self.function = function  # type: ignore
-        self._ip = self._ip_combined = None
+        self.function = function
+        self._ip: LinearNDInterpolator | None = None
+        self._ip_combined: LinearNDInterpolator | None = None
 
         self.stack_size = 10
 
-    def new(self) -> Learner2D:
-        return Learner2D(self.function, self.bounds, self.loss_per_triangle)
+    def new(self) -> Self:
+        return cast(Self, Learner2D(self.function, self.bounds, self.loss_per_triangle))
 
     @property
-    def xy_scale(self) -> np.ndarray:
+    def xy_scale(self) -> NDArray[np.float64]:
         xy_scale = self._xy_scale
         if self.aspect_ratio == 1:
             return xy_scale
         else:
             return np.array([xy_scale[0], xy_scale[1] / self.aspect_ratio])
 
-    def to_numpy(self):
+    def to_numpy(self) -> NDArray[np.floating | np.integer]:
         """Data as NumPy array of size ``(npoints, 3)`` if ``learner.function`` returns a scalar
         and ``(npoints, 2+vdim)`` if ``learner.function`` returns a vector of length ``vdim``.
         """
@@ -473,7 +535,7 @@ class Learner2D(BaseLearner):
             [(x, y, *np.atleast_1d(z)) for (x, y), z in sorted(self.data.items())]
         )
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -519,7 +581,7 @@ class Learner2D(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -527,7 +589,7 @@ class Learner2D(BaseLearner):
         x_name: str = "x",
         y_name: str = "y",
         z_name: str = "z",
-    ):
+    ) -> None:
         """Load data from a `pandas.DataFrame`.
 
         If ``with_default_function_args`` is True, then ``learner.function``'s
@@ -551,22 +613,20 @@ class Learner2D(BaseLearner):
             The ``z_name`` used in ``to_dataframe``, by default "z"
         """
         data = df.set_index([x_name, y_name])[z_name].to_dict()
-        self._set_data(data)
+        self._set_data(cast("dict[_Point, _Value]", data))
         if with_default_function_args:
             self.function = partial_function_from_dataframe(
                 self.function, df, function_prefix
             )
 
-    def _scale(self, points: list[tuple[float, float]] | np.ndarray) -> np.ndarray:
-        points = np.asarray(points, dtype=float)
-        return (points - self.xy_mean) / self.xy_scale
+    def _scale(self, points: ArrayLike) -> NDArray[np.float64]:
+        return (np.asarray(points, dtype=float) - self.xy_mean) / self.xy_scale
 
-    def _unscale(self, points: np.ndarray) -> np.ndarray:
-        points = np.asarray(points, dtype=float)
-        return points * self.xy_scale + self.xy_mean
+    def _unscale(self, points: ArrayLike) -> NDArray[np.float64]:
+        return np.asarray(points, dtype=float) * self.xy_scale + self.xy_mean
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -581,7 +641,7 @@ class Learner2D(BaseLearner):
         if self._vdim is None and self.data:
             try:
                 value = next(iter(self.data.values()))
-                self._vdim = len(value)
+                self._vdim = len(cast(Sized, value))
             except TypeError:
                 self._vdim = 1
         return self._vdim or 1
@@ -594,7 +654,7 @@ class Learner2D(BaseLearner):
 
     def interpolated_on_grid(
         self, n: int | None = None
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         """Get the interpolated data on a grid.
 
         Parameters
@@ -613,7 +673,7 @@ class Learner2D(BaseLearner):
         if n is None:
             # Calculate how many grid points are needed.
             # factor from A=√3/4 * a² (equilateral triangle)
-            n = int(0.658 / sqrt(areas(ip).min()))
+            n = int(0.658 / sqrt(np.min(areas(ip))))
             n = max(n, 10)
 
         # The bounds of the linspace should be (-0.5, 0.5) but because of
@@ -622,25 +682,32 @@ class Learner2D(BaseLearner):
         # boundary would be outside of the domain. See #181.
         eps = 1e-13
         xs = ys = np.linspace(-0.5 + eps, 0.5 - eps, n)
-        zs = ip(xs[:, None], ys[None, :] * self.aspect_ratio).squeeze()
+        interp = cast("_LinearInterpolatorData", ip)
+        zs = interp(xs[:, None], ys[None, :] * self.aspect_ratio).squeeze()
         xs, ys = self._unscale(np.vstack([xs, ys]).T).T
         return xs, ys, zs
 
-    def _data_in_bounds(self) -> tuple[np.ndarray, np.ndarray]:
+    def _data_in_bounds(
+        self,
+    ) -> tuple[NDArray[np.floating | np.integer], NDArray[np.float64]]:
         if self.data:
             points = np.array(list(self.data.keys()))
             values = np.array(list(self.data.values()), dtype=float)
+            ll: NDArray[np.float64]
+            ur: NDArray[np.float64]
             ll, ur = np.reshape(self.bounds, (2, 2)).T
             inds = np.all(np.logical_and(ll <= points, points <= ur), axis=1)
             return points[inds], values[inds].reshape(-1, self.vdim)
         return np.zeros((0, 2)), np.zeros((0, self.vdim), dtype=float)
 
-    def _data_interp(self) -> tuple[np.ndarray | list[tuple[float, float]], np.ndarray]:
+    def _data_interp(
+        self,
+    ) -> tuple[NDArray[np.float64] | list[_Point], NDArray[np.float64]]:
         if self.pending_points:
             points = list(self.pending_points)
             if self.bounds_are_done:
                 ip = self.interpolator(scaled=True)
-                values = ip(self._scale(points))
+                values = cast("_LinearInterpolatorData", ip)(self._scale(points))
             else:
                 # Without the bounds the interpolation cannot be done properly,
                 # so we just set everything to zero.
@@ -648,7 +715,9 @@ class Learner2D(BaseLearner):
             return points, values
         return np.zeros((0, 2)), np.zeros((0, self.vdim), dtype=float)
 
-    def _data_combined(self) -> tuple[np.ndarray, np.ndarray]:
+    def _data_combined(
+        self,
+    ) -> tuple[NDArray[np.floating | np.integer], NDArray[np.float64]]:
         points, values = self._data_in_bounds()
         if not self.pending_points:
             return points, values
@@ -708,32 +777,30 @@ class Learner2D(BaseLearner):
             self._ip_combined = interpolate.LinearNDInterpolator(points, values)
         return self._ip_combined
 
-    def inside_bounds(self, xy: tuple[float, float]) -> Bool:
+    def inside_bounds(self, xy: _PointInput) -> bool | np.bool_:
         x, y = xy
         (xmin, xmax), (ymin, ymax) = self.bounds
         return xmin <= x <= xmax and ymin <= y <= ymax
 
-    def tell(self, point: tuple[float, float], value: float | Iterable[float]) -> None:
-        point = tuple(point)  # type: ignore[assignment]
-        self.data[point] = value
-        if not self.inside_bounds(point):
+    def tell(self, point: _PointInput, value: _Value) -> None:
+        xy = cast(_Point, tuple(point))
+        self.data[xy] = value
+        if not self.inside_bounds(xy):
             return
-        self.pending_points.discard(point)
+        self.pending_points.discard(xy)
         self._ip = None
         self._ip_combined = None
-        self._stack.pop(point, None)
+        self._stack.pop(xy, None)
 
-    def tell_pending(self, point: tuple[float, float]) -> None:
-        point = tuple(point)  # type: ignore[assignment]
-        if not self.inside_bounds(point):
+    def tell_pending(self, point: _PointInput) -> None:
+        xy = cast(_Point, tuple(point))
+        if not self.inside_bounds(xy):
             return
-        self.pending_points.add(point)
+        self.pending_points.add(xy)
         self._ip_combined = None
-        self._stack.pop(point, None)
+        self._stack.pop(xy, None)
 
-    def _fill_stack(
-        self, stack_till: int = 1
-    ) -> tuple[list[tuple[float, float]], list[float]]:
+    def _fill_stack(self, stack_till: int = 1) -> tuple[list[_Point], list[float]]:
         if len(self.data) + len(self.pending_points) < self.ndim + 1:
             raise ValueError("too few points...")
 
@@ -741,21 +808,24 @@ class Learner2D(BaseLearner):
         ip = self._interpolator_combined()
 
         losses = self.loss_per_triangle(ip)
+        interp = cast("_LinearInterpolatorData", ip)
+
+        # np.clip results in numerical precision problems
+        # https://github.com/python-adaptive/adaptive/issues/7
+        def clip(x: float, lo: float, up: float) -> float:
+            return max(lo, min(up, x))
 
         points_new = []
         losses_new = []
         for _j, _ in enumerate(losses):
             jsimplex = np.argmax(losses)
-            triangle = ip.tri.points[ip.tri.simplices[jsimplex]]
-            point_new = choose_point_in_triangle(triangle, max_badness=5)
-            point_new = tuple(self._unscale(point_new))
-
-            # np.clip results in numerical precision problems
-            # https://github.com/python-adaptive/adaptive/issues/7
-            clip = lambda x, lo, up: max(lo, min(up, x))  # noqa: E731
+            tri = interp.tri
+            triangle = tri.points[tri.simplices[jsimplex]]
+            point = choose_point_in_triangle(triangle, max_badness=5)
+            xy = tuple(self._unscale(point))
             point_new = (
-                clip(point_new[0], *self.bounds[0]),
-                clip(point_new[1], *self.bounds[1]),
+                clip(xy[0], *self.bounds[0]),
+                clip(xy[1], *self.bounds[1]),
             )
 
             loss_new = losses[jsimplex]
@@ -774,7 +844,7 @@ class Learner2D(BaseLearner):
 
     def ask(
         self, n: int, tell_pending: bool = True
-    ) -> tuple[list[tuple[float, float] | np.ndarray], list[float]]:
+    ) -> tuple[list[_Point], list[float]]:
         # Even if tell_pending is False we add the point such that _fill_stack
         # will return new points, later we remove these points if needed.
         points = list(self._stack.keys())
@@ -810,7 +880,8 @@ class Learner2D(BaseLearner):
             return np.inf
         ip = self.interpolator(scaled=True) if real else self._interpolator_combined()
         losses = self.loss_per_triangle(ip)
-        return losses.max()
+        # Unlike point selection, loss reporting expects an array result.
+        return cast("_HasMax", losses).max()
 
     def remove_unfinished(self) -> None:
         self.pending_points = set()
@@ -819,7 +890,7 @@ class Learner2D(BaseLearner):
             if p not in self.data:
                 self._stack[p] = np.inf
 
-    def plot(self, n=None, tri_alpha=0.0):
+    def plot(self, n: int | None = None, tri_alpha: float = 0.0) -> Overlay | HoloMap:
         r"""Plot the Learner2D's current state.
 
         This plot function interpolates the data on a regular grid.
@@ -855,7 +926,7 @@ class Learner2D(BaseLearner):
 
         if len(self.data) >= 4:
             ip = self.interpolator(scaled=True)
-            x, y, z = self.interpolated_on_grid(n)
+            _, _, z = self.interpolated_on_grid(n)
 
             if self.vdim > 1:
                 ims = {
@@ -867,7 +938,8 @@ class Learner2D(BaseLearner):
                 im = hv.Image(np.rot90(z), bounds=lbrt)
 
             if tri_alpha:
-                points = self._unscale(ip.tri.points[ip.tri.simplices])
+                tri = cast("_LinearInterpolatorData", ip).tri
+                points = self._unscale(tri.points[tri.simplices])
                 points = np.pad(
                     points[:, [0, 1, 2, 0], :],
                     pad_width=((0, 0), (0, 1), (0, 0)),
@@ -884,17 +956,17 @@ class Learner2D(BaseLearner):
             line_width=0.5, alpha=tri_alpha, tools=[]
         )
 
-    def _get_data(self) -> dict[tuple[float, float], Float | np.ndarray]:
+    def _get_data(self) -> dict[_Point, _Value]:
         return self.data
 
-    def _set_data(self, data: dict[tuple[float, float], Float | np.ndarray]) -> None:
+    def _set_data(self, data: dict[_Point, _Value]) -> None:
         self.data = data
         # Remove points from stack if they already exist
         for point in copy(self._stack):
             if point in self.data:
                 self._stack.pop(point)
 
-    def __getstate__(self):
+    def __getstate__(self) -> _State:
         return (
             cloudpickle.dumps(self.function),
             self.bounds,
@@ -903,9 +975,10 @@ class Learner2D(BaseLearner):
             self._get_data().copy(),
         )
 
-    def __setstate__(self, state):
-        function, bounds, loss_per_triangle, _stack, data = state
-        function = cloudpickle.loads(function)
-        self.__init__(function, bounds, loss_per_triangle)
+    def __setstate__(self, state: _State) -> None:
+        function_pickle, bounds, loss_per_triangle, _stack, data = state
+        function = cloudpickle.loads(function_pickle)
+        # Retain virtual dispatch for subclasses that reuse this pickle state.
+        cast(Any, self).__init__(function, bounds, loss_per_triangle)
         self._set_data(data)
         self._stack = _stack

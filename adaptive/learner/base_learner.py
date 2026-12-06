@@ -3,7 +3,7 @@ from __future__ import annotations
 import abc
 from collections.abc import Callable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, Self, TypeVar, cast
 
 import cloudpickle
 
@@ -13,7 +13,19 @@ if TYPE_CHECKING:
     import pandas
 
 
-def uses_nth_neighbors(n: int):
+_P = ParamSpec("_P")
+_R_co = TypeVar("_R_co", covariant=True)
+
+
+class _NeighborLoss(Protocol[_P, _R_co]):
+    nth_neighbors: int
+
+    def __call__(self, *args: _P.args, **kwargs: _P.kwargs) -> _R_co: ...
+
+
+def uses_nth_neighbors(
+    n: int,
+) -> Callable[[Callable[_P, _R_co]], _NeighborLoss[_P, _R_co]]:
     """Decorator to specify how many neighboring intervals the loss function uses.
 
     Wraps loss functions to indicate that they expect intervals together
@@ -60,9 +72,10 @@ def uses_nth_neighbors(n: int):
     ...     return loss
     """
 
-    def _wrapped(loss_per_interval):
-        loss_per_interval.nth_neighbors = n
-        return loss_per_interval
+    def _wrapped(loss_per_interval: Callable[_P, _R_co]) -> _NeighborLoss[_P, _R_co]:
+        loss = cast("_NeighborLoss[_P, _R_co]", loss_per_interval)
+        loss.nth_neighbors = n
+        return loss
 
     return _wrapped
 
@@ -91,22 +104,53 @@ class BaseLearner(abc.ABC):
     and returns a holoviews plot.
     """
 
-    data: DataType
-    npoints: int
-    pending_points: set
     function: Callable[..., Any]
 
-    def tell(self, x, y):
-        """Tell the learner about a single value.
+    if TYPE_CHECKING:
+        # Subclasses can expose these through attributes or read-only properties.
+        # Keep runtime attribute-based subclasses working, too.
+        @property
+        def data(self) -> DataType: ...
 
-        Parameters
-        ----------
-        x : A value from the function domain
-        y : A value from the function image
-        """
-        self.tell_many([x], [y])
+        @property
+        def pending_points(self) -> set[Any]: ...
 
-    def tell_many(self, xs, ys):
+        @property
+        @abc.abstractmethod
+        def npoints(self) -> int: ...
+
+        # Subclasses need not use these parameter names. Keep accepting the
+        # historical keywords at runtime on the base implementation.
+        def tell(self, x: Any, y: Any, /) -> None: ...
+
+        @abc.abstractmethod
+        def tell_pending(self, x: Any, /) -> None: ...
+
+        @abc.abstractmethod
+        def _set_data(self, data: Any, /) -> None: ...
+
+    else:
+
+        def tell(self, x: Any, y: Any) -> None:
+            """Tell the learner about a single value.
+
+            Parameters
+            ----------
+            x : A value from the function domain
+            y : A value from the function image
+            """
+            self.tell_many([x], [y])
+
+        @abc.abstractmethod
+        def tell_pending(self, x: Any) -> None:
+            """Tell the learner that 'x' has been requested such
+            that it's not suggested again."""
+
+        @abc.abstractmethod
+        def _set_data(self, data: Any) -> None:
+            pass
+
+    def tell_many(self, xs: Any, ys: Any) -> None:
         """Tell the learner about some values.
 
         Parameters
@@ -118,16 +162,11 @@ class BaseLearner(abc.ABC):
             self.tell(x, y)
 
     @abc.abstractmethod
-    def tell_pending(self, x):
-        """Tell the learner that 'x' has been requested such
-        that it's not suggested again."""
-
-    @abc.abstractmethod
-    def remove_unfinished(self):
+    def remove_unfinished(self) -> None:
         """Remove uncomputed data from the learner."""
 
     @abc.abstractmethod
-    def loss(self, real=True):
+    def loss(self, real: bool = True) -> float:
         """Return the loss for the current state of the learner.
 
         Parameters
@@ -139,7 +178,7 @@ class BaseLearner(abc.ABC):
         """
 
     @abc.abstractmethod
-    def ask(self, n, tell_pending=True):
+    def ask(self, n: int, tell_pending: bool = True) -> tuple[list[Any], list[float]]:
         """Choose the next 'n' points to evaluate.
 
         Parameters
@@ -157,15 +196,11 @@ class BaseLearner(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def _set_data(self, data: Any) -> None:
-        pass
-
-    @abc.abstractmethod
-    def new(self):
+    def new(self) -> Self:
         """Return a new learner with the same function and parameters."""
         pass
 
-    def copy_from(self, other):
+    def copy_from(self, other: BaseLearner) -> None:
         """Copy over the data from another learner.
 
         Parameters
@@ -175,7 +210,7 @@ class BaseLearner(abc.ABC):
         """
         self._set_data(other._get_data())
 
-    def save(self, fname, compress=True):
+    def save(self, fname: Any, compress: bool = True) -> None:
         """Save the data of the learner into a pickle file.
 
         Parameters
@@ -189,7 +224,7 @@ class BaseLearner(abc.ABC):
         data = self._get_data()
         save(fname, data, compress)
 
-    def load(self, fname, compress=True):
+    def load(self, fname: Any, compress: bool = True) -> None:
         """Load the data of a learner from a pickle file.
 
         Parameters
@@ -204,52 +239,64 @@ class BaseLearner(abc.ABC):
             data = load(fname, compress)
             self._set_data(data)
 
-    @abc.abstractmethod
-    def to_dataframe(
-        self,
-        with_default_function_args: bool = True,
-        function_prefix: str = "function.",
-        **kwargs: Any,
-    ) -> pandas.DataFrame:
-        """Return the data as a `pandas.DataFrame`.
+    if TYPE_CHECKING:
+        # Each learner defines its own dataframe options and argument order.
+        @abc.abstractmethod
+        def to_dataframe(self, *args: Any, **kwargs: Any) -> pandas.DataFrame: ...
 
-        Parameters
-        ----------
-        with_default_function_args : bool, optional
-            Include the ``learner.function``'s default arguments as a
-            column, by default True
-        function_prefix : str, optional
-            Prefix to the ``learner.function``'s default arguments' names,
-            by default "function."
-        x_name : str, optional
-            Name of the input value, by default "x"
-        y_name : str, optional
-            Name of the output value, by default "y"
+        @abc.abstractmethod
+        def load_dataframe(
+            self, df: pandas.DataFrame, *args: Any, **kwargs: Any
+        ) -> None: ...
 
-        Returns
-        -------
-        pandas.DataFrame
-        """
+    else:
 
-    @abc.abstractmethod
-    def load_dataframe(
-        self,
-        df: pandas.DataFrame,
-        with_default_function_args: bool = True,
-        function_prefix: str = "function.",
-        **kwargs: Any,
-    ) -> None:
-        """Load data from a `pandas.DataFrame`.
+        @abc.abstractmethod
+        def to_dataframe(
+            self,
+            with_default_function_args: bool = True,
+            function_prefix: str = "function.",
+            **kwargs: Any,
+        ) -> pandas.DataFrame:
+            """Return the data as a `pandas.DataFrame`.
 
-        If ``with_default_function_args`` is True, then ``learner.function``'s
-        default arguments are set (using `functools.partial`) from the values
-        in the `pandas.DataFrame`.
-        """
+            Parameters
+            ----------
+            with_default_function_args : bool, optional
+                Include the ``learner.function``'s default arguments as a
+                column, by default True
+            function_prefix : str, optional
+                Prefix to the ``learner.function``'s default arguments' names,
+                by default "function."
+            x_name : str, optional
+                Name of the input value, by default "x"
+            y_name : str, optional
+                Name of the output value, by default "y"
 
-    def __getstate__(self):
+            Returns
+            -------
+            pandas.DataFrame
+            """
+
+        @abc.abstractmethod
+        def load_dataframe(
+            self,
+            df: pandas.DataFrame,
+            with_default_function_args: bool = True,
+            function_prefix: str = "function.",
+            **kwargs: Any,
+        ) -> None:
+            """Load data from a `pandas.DataFrame`.
+
+            If ``with_default_function_args`` is True, then ``learner.function``'s
+            default arguments are set (using `functools.partial`) from the values
+            in the `pandas.DataFrame`.
+            """
+
+    def __getstate__(self) -> Any:
         return cloudpickle.dumps(self.__dict__)
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: Any) -> None:
         self.__dict__ = cloudpickle.loads(state)
 
 

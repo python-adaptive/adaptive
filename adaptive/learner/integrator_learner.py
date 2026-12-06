@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from math import sqrt
 from operator import attrgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeAlias, cast
 
 import cloudpickle
 import numpy as np
+from numpy.typing import NDArray
 from scipy.linalg import norm
 from sortedcontainers import SortedSet
 
@@ -26,8 +27,18 @@ try:
 except ModuleNotFoundError:
     with_pandas = False
 
+if TYPE_CHECKING:
+    from holoviews.element import Path
 
-def _downdate(c: np.ndarray, nans: list[int], depth: int) -> np.ndarray:
+    class _IntervalSet(Protocol):
+        def __iter__(self) -> Iterator[_Interval]: ...
+        def add(self, value: _Interval, /) -> None: ...
+        def update(self, values: Iterable[_Interval], /) -> None: ...
+
+
+def _downdate(
+    c: NDArray[np.float64], nans: list[int], depth: int
+) -> NDArray[np.float64]:
     # This is algorithm 5 from the thesis of Pedro Gonnet.
     b = coeff.b_def[depth].copy()
     m = coeff.ns[depth] - 1
@@ -47,7 +58,7 @@ def _downdate(c: np.ndarray, nans: list[int], depth: int) -> np.ndarray:
     return c
 
 
-def _zero_nans(fx: np.ndarray) -> list[int]:
+def _zero_nans(fx: NDArray[np.float64]) -> list[int]:
     """Caution: this function modifies fx."""
     nans = []
     for i in range(len(fx)):
@@ -57,7 +68,7 @@ def _zero_nans(fx: np.ndarray) -> list[int]:
     return nans
 
 
-def _calc_coeffs(fx: np.ndarray, depth: int) -> np.ndarray:
+def _calc_coeffs(fx: NDArray[np.float64], depth: int) -> NDArray[np.float64]:
     """Caution: this function modifies fx."""
     nans = _zero_nans(fx)
     c_new = coeff.V_inv[depth] @ fx
@@ -136,7 +147,7 @@ class _Interval:
         "removed",
     ]
 
-    def __init__(self, a: int | float, b: int | float, depth: int, rdepth: int) -> None:
+    def __init__(self, a: float, b: float, depth: int, rdepth: int) -> None:
         self.children: list[_Interval] = []
         self.data: dict[float, float] = {}
         self.a = a
@@ -150,10 +161,10 @@ class _Interval:
             self.ndiv: int
             self.parent: _Interval | None
             self.err: float
-            self.c: np.ndarray
+            self.c: NDArray[np.float64]
 
     @classmethod
-    def make_first(cls, a: int, b: int, depth: int = 2) -> _Interval:
+    def make_first(cls, a: float, b: float, depth: int = 2) -> _Interval:
         ival = _Interval(a, b, depth, rdepth=1)
         ival.ndiv = 0
         ival.parent = None
@@ -161,7 +172,7 @@ class _Interval:
         return ival
 
     @property
-    def T(self) -> np.ndarray:
+    def T(self) -> NDArray[np.float64]:
         """Get the correct shift matrix.
 
         Should only be called on children of a split interval.
@@ -178,7 +189,7 @@ class _Interval:
             return False
         return all(p in self.data for p in self.points(depth))
 
-    def points(self, depth: int | None = None) -> np.ndarray:
+    def points(self, depth: int | None = None) -> NDArray[np.float64]:
         if depth is None:
             depth = self.depth
         a = self.a
@@ -220,17 +231,17 @@ class _Interval:
                 continue
             child.update_heuristic_err(value / 2)
 
-    def calc_err(self, c_old: np.ndarray) -> float:
+    def calc_err(self, c_old: NDArray[np.float64]) -> float:
         c_new = self.c
         c_diff = np.zeros(max(len(c_old), len(c_new)))
         c_diff[: len(c_old)] = c_old
         c_diff[: len(c_new)] -= c_new
-        c_diff = norm(c_diff)
-        self.err = (self.b - self.a) * c_diff
+        diff: float = norm(c_diff)
+        self.err = (self.b - self.a) * diff
         for child in self.children:
             if child.depth_complete is None:
                 child.update_heuristic_err(self.err / 2)
-        return c_diff
+        return diff
 
     def calc_ndiv(self) -> None:
         assert self.parent is not None
@@ -252,7 +263,7 @@ class _Interval:
         for child in self.children:
             child.update_ndiv_recursively()
 
-    def complete_process(self, depth: int) -> tuple[bool, bool] | tuple[bool, np.bool_]:
+    def complete_process(self, depth: int) -> tuple[bool | np.bool_, bool | np.bool_]:
         """Calculate the integral contribution and error from this interval,
         and update the done leaves of all ancestor intervals."""
         assert self.depth_complete is None or self.depth_complete == depth - 1
@@ -260,7 +271,7 @@ class _Interval:
 
         fx = [self.data[k] for k in self.points(depth)]
         self.fx = np.array(fx)
-        force_split = False  # This may change when refining
+        force_split: bool | np.bool_ = False  # This may change when refining
 
         first_ival = self.parent is None and depth == 2
 
@@ -307,11 +318,11 @@ class _Interval:
             ival = self.parent
             old_leaves = set()
             while ival is not None:
-                unused_children = [
-                    child for child in ival.children if child.done_leaves is not None
-                ]
-
-                if not all(len(child.done_leaves) for child in unused_children):  # type: ignore[arg-type]
+                if not all(
+                    child.done_leaves
+                    for child in ival.children
+                    if child.done_leaves is not None
+                ):
                     break
 
                 if ival.done_leaves is None:
@@ -340,8 +351,28 @@ class _Interval:
         return " ".join(lst)
 
 
+_Data: TypeAlias = tuple[
+    list[_Interval],
+    dict[float, float],
+    set[float],
+    list[float],
+    dict[float, set[_Interval]],
+    set[_Interval],
+    _Interval,
+]
+_State: TypeAlias = tuple[bytes, tuple[float, float], float, _Data]
+
+
 class IntegratorLearner(BaseLearner):
-    def __init__(self, function: Callable, bounds: tuple[int, int], tol: float) -> None:
+    data: dict[float, float]
+    pending_points: set[float]
+
+    def __init__(
+        self,
+        function: Callable[[float], float],
+        bounds: tuple[float, float],
+        tol: float,
+    ) -> None:
         """
         Parameters
         ----------
@@ -375,7 +406,7 @@ class IntegratorLearner(BaseLearner):
         plot : hv.Scatter
             Plots all the points that are evaluated.
         """
-        self.function = function  # type: ignore
+        self.function = function
         self.bounds = bounds
         self.tol = tol
         self.max_ivals = 1000
@@ -383,7 +414,7 @@ class IntegratorLearner(BaseLearner):
         self.data = {}
         self.pending_points = set()
         self._stack: list[float] = []
-        self.x_mapping: dict[float, SortedSet] = defaultdict(
+        self.x_mapping: defaultdict[float, _IntervalSet] = defaultdict(
             lambda: SortedSet([], key=attrgetter("rdepth"))
         )
         self.ivals: set[_Interval] = set()
@@ -391,9 +422,9 @@ class IntegratorLearner(BaseLearner):
         self.add_ival(ival)
         self.first_ival = ival
 
-    def new(self) -> IntegratorLearner:
-        """Create a copy of `~adaptive.Learner2D` without the data."""
-        return IntegratorLearner(self.function, self.bounds, self.tol)
+    def new(self) -> Self:
+        """Create a copy without the data."""
+        return cast(Self, IntegratorLearner(self.function, self.bounds, self.tol))
 
     @property
     def approximating_intervals(self) -> set[_Interval]:
@@ -433,11 +464,13 @@ class IntegratorLearner(BaseLearner):
                         assert ival in self.ivals
                         self.priority_split.append(ival)
 
-    def tell_pending(self):
+    # The integrator tracks pending points itself; preserve this legacy no-op
+    # signature, which does not accept the base method's point argument.
+    def tell_pending(self) -> None:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         pass
 
     def propagate_removed(self, ival: _Interval) -> None:
-        def _propagate_removed_down(ival):
+        def _propagate_removed_down(ival: _Interval) -> None:
             ival.removed = True
             self.ivals.discard(ival)
 
@@ -489,7 +522,7 @@ class IntegratorLearner(BaseLearner):
         ]
         return points, loss_improvements
 
-    def remove_unfinished(self):
+    def remove_unfinished(self) -> None:
         pass
 
     def _fill_stack(self) -> list[float]:
@@ -528,7 +561,7 @@ class IntegratorLearner(BaseLearner):
         return self._stack
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -546,7 +579,7 @@ class IntegratorLearner(BaseLearner):
             err = np.inf
         return err
 
-    def done(self):
+    def done(self) -> bool | np.bool_:
         err = self.err
         igral = self.igral
         err_excess = sum(i.err for i in self.approximating_intervals if i.removed)
@@ -558,10 +591,10 @@ class IntegratorLearner(BaseLearner):
         )
 
     @cache_latest
-    def loss(self, real=True):
+    def loss(self, real: bool = True) -> float:
         return abs(abs(self.igral) * self.tol - self.err)
 
-    def plot(self):
+    def plot(self) -> Path:
         hv = ensure_holoviews()
         ivals = sorted(self.ivals, key=attrgetter("a"))
         if not self.data:
@@ -569,11 +602,11 @@ class IntegratorLearner(BaseLearner):
         xs, ys = zip(*[(x, y) for ival in ivals for x, y in sorted(ival.data.items())])
         return hv.Path((xs, ys))
 
-    def to_numpy(self):
+    def to_numpy(self) -> NDArray[np.floating | np.integer]:
         """Data as NumPy array of size (npoints, 2)."""
         return np.array(sorted(self.data.items()))
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -613,7 +646,7 @@ class IntegratorLearner(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
@@ -642,7 +675,7 @@ class IntegratorLearner(BaseLearner):
         """
         raise NotImplementedError
 
-    def _get_data(self):
+    def _get_data(self) -> _Data:
         # Change the defaultdict of SortedSets to a normal dict of sets.
         x_mapping = {k: set(v) for k, v in self.x_mapping.items()}
 
@@ -656,7 +689,7 @@ class IntegratorLearner(BaseLearner):
             self.first_ival,
         )
 
-    def _set_data(self, data):
+    def _set_data(self, data: _Data) -> None:
         (
             self.priority_split,
             self.data,
@@ -678,7 +711,7 @@ class IntegratorLearner(BaseLearner):
         for k, _set in x_mapping.items():
             self.x_mapping[k].update(_set)
 
-    def __getstate__(self):
+    def __getstate__(self) -> _State:
         return (
             cloudpickle.dumps(self.function),
             self.bounds,
@@ -686,8 +719,9 @@ class IntegratorLearner(BaseLearner):
             self._get_data(),
         )
 
-    def __setstate__(self, state):
-        function, bounds, tol, data = state
-        function = cloudpickle.loads(function)
-        self.__init__(function, bounds, tol)
+    def __setstate__(self, state: _State) -> None:
+        function_pickle, bounds, tol, data = state
+        function = cloudpickle.loads(function_pickle)
+        # Retain virtual dispatch for subclasses that reuse this pickle state.
+        cast(Any, self).__init__(function, bounds, tol)
         self._set_data(data)

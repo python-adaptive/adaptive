@@ -4,9 +4,29 @@ from __future__ import annotations
 from collections import defaultdict
 from fractions import Fraction
 from functools import cache
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import scipy.linalg
+from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    # These module attributes are provided lazily by __getattr__.
+    eps: np.float64
+    ns: tuple[int, int, int, int]
+    xi: list[NDArray[np.float64]]
+    V: list[NDArray[np.float64]]
+    V_inv: list[NDArray[np.float64]]
+    Vcond: list[float]
+    T_left: NDArray[np.float64]
+    T_right: NDArray[np.float64]
+    hint: float
+    min_sep: np.float64
+    ndiv_max: int
+    k: NDArray[np.int_]
+    alpha: NDArray[np.float64]
+    gamma: NDArray[np.float64]
+    b_def: list[NDArray[np.float64]]
 
 
 def legendre(n: int) -> list[list[Fraction]]:
@@ -30,7 +50,7 @@ def legendre(n: int) -> list[list[Fraction]]:
     return result
 
 
-def newton(n: int) -> np.ndarray:
+def newton(n: int) -> NDArray[np.float64]:
     """Compute the monomial coefficients of the Newton polynomial over the
     nodes of the n-point Clenshaw-Curtis quadrature rule.
     """
@@ -105,10 +125,11 @@ def scalar_product(a: list[Fraction], b: list[Fraction]) -> Fraction:
             c[i + j] += a[j] * bi
 
     # Calculate the definite integral from -1 to 1.
-    return 2 * sum(c[i] / (i + 1) for i in range(0, lc, 2))  # type: ignore[return-value]
+    # There is at least one term, so sum does not return its integer start value.
+    return cast(Fraction, 2 * sum(c[i] / (i + 1) for i in range(0, lc, 2)))
 
 
-def calc_bdef(ns: tuple[int, int, int, int]) -> list[np.ndarray]:
+def calc_bdef(ns: tuple[int, int, int, int]) -> list[NDArray[np.float64]]:
     """Calculate the decompositions of Newton polynomials (over the nodes
     of the n-point Clenshaw-Curtis quadrature rule) in terms of
     Legandre polynomials.
@@ -134,7 +155,7 @@ def calc_bdef(ns: tuple[int, int, int, int]) -> list[np.ndarray]:
     return result
 
 
-def calc_V(x: np.ndarray, n: int) -> np.ndarray:
+def calc_V(x: NDArray[np.float64], n: int) -> NDArray[np.float64]:
     V = [np.ones(x.shape), x.copy()]
     for i in range(2, n):
         V.append((2 * i - 1) / i * x * V[-1] - (i - 1) / i * V[-2])
@@ -144,7 +165,7 @@ def calc_V(x: np.ndarray, n: int) -> np.ndarray:
 
 
 @cache
-def _coefficients():
+def _coefficients() -> dict[str, object]:
     """Compute the coefficients on demand, in order to avoid doing linear algebra on import."""
     eps = np.spacing(1)
 
@@ -157,7 +178,7 @@ def _coefficients():
 
     # Compute the Vandermonde-like matrix and its inverse.
     V = [calc_V(x, n) for x, n in zip(xi, ns)]
-    V_inv = list(map(scipy.linalg.inv, V))
+    V_inv: list[NDArray[np.float64]] = list(map(scipy.linalg.inv, V))
     Vcond = [
         scipy.linalg.norm(a, 2) * scipy.linalg.norm(b, 2) for a, b in zip(V, V_inv)
     ]
@@ -187,7 +208,7 @@ def _coefficients():
     return locals()
 
 
-def __getattr__(name):
+def __getattr__(name: str) -> object:
     try:
         return _coefficients()[name]
     except KeyError:

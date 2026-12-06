@@ -5,18 +5,41 @@ import itertools
 import math
 import random
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence, Sized
 from copy import deepcopy
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    Protocol,
+    Self,
+    SupportsFloat,
+    TypeAlias,
+    TypeVar,
+    cast,
+)
 
 import numpy as np
+import numpy.typing as npt
 import scipy.spatial
 from scipy import interpolate
 from sortedcontainers import SortedKeyList
 
 from adaptive.learner.base_learner import BaseLearner, uses_nth_neighbors
-from adaptive.learner.triangulation import fast_det
+from adaptive.learner.triangulation import (
+    _Point,
+    _PointLike,
+    _PointsLike,
+    _Simplex,
+    _SimplexSet,
+    fast_det,
+)
 from adaptive.learner.triangulation_backend import (
     Triangulation,
+    TriangulationProtocol,
+    _BatchedTriangulation,
+    _SimplicesProxy,
+    _TriangulationClass,
     circumsphere,
     point_in_simplex,
     resolve_triangulation_class,
@@ -31,6 +54,11 @@ from adaptive.utils import (
     restore,
 )
 
+if TYPE_CHECKING:
+    from holoviews.core import Overlay
+    from holoviews.element import Image, Path
+    from plotly.graph_objects import Figure, Mesh3d
+
 try:
     import pandas
 
@@ -40,13 +68,53 @@ except ModuleNotFoundError:
     with_pandas = False
 
 
-def to_list(inp):
+_Array: TypeAlias = npt.NDArray[Any]
+_Value: TypeAlias = float | Sequence[float] | _Array
+_Values: TypeAlias = Sequence[_Value] | _Array
+_Loss: TypeAlias = Callable[[_Array, _Array, float], SupportsFloat]
+_NeighborLoss: TypeAlias = Callable[
+    [_Array, _Array, float, list[_Array | None], list[_Value | None]], SupportsFloat
+]
+_Bounds: TypeAlias = Sequence[Sequence[float]] | scipy.spatial.ConvexHull
+_QueueItem: TypeAlias = tuple[float, _Simplex, _Simplex | None]
+_T = TypeVar("_T")
+
+
+class _NeighborMetadata(Protocol):
+    nth_neighbors: int
+
+
+class _CurvatureLoss(_NeighborMetadata, Protocol):
+    def __call__(
+        self,
+        simplex: _PointsLike,
+        values: _Values,
+        value_scale: float,
+        neighbors: Sequence[_PointLike | None],
+        neighbor_values: Sequence[_Value | None],
+    ) -> float: ...
+
+
+class _SliceInterpolator(Protocol):
+    # SciPy supports multiple broadcastable coordinate arguments.
+    def __call__(self, *coords: float | _Array) -> _Array: ...
+
+
+class _SimplexQueue(Protocol):
+    """The subset of the untyped SortedKeyList interface used here."""
+
+    def add(self, value: _QueueItem, /) -> None: ...
+    def pop(self, index: int = -1, /) -> _QueueItem: ...
+    def __len__(self) -> int: ...
+
+
+def to_list(inp: _T | Iterable[_T]) -> list[_T]:
     if isinstance(inp, Iterable):
         return list(inp)
     return [inp]
 
 
-def volume(simplex, ys=None):
+def volume(simplex: _PointsLike, ys: object = None) -> float:
     # Notice the parameter ys is there so you can use this volume method as
     # as loss function
     matrix = np.subtract(simplex[:-1], simplex[-1], dtype=float)
@@ -57,14 +125,14 @@ def volume(simplex, ys=None):
     return vol
 
 
-def orientation(simplex):
+def orientation(simplex: _PointsLike) -> float:
     matrix = np.subtract(simplex[:-1], simplex[-1])
     # See https://www.jstor.org/stable/2315353
     sign, _logdet = np.linalg.slogdet(matrix)
     return sign
 
 
-def uniform_loss(simplex, values, value_scale):
+def uniform_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> float:
     """
     Uniform loss.
 
@@ -84,7 +152,7 @@ def uniform_loss(simplex, values, value_scale):
     return volume(simplex)
 
 
-def std_loss(simplex, values, value_scale):
+def std_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> float:
     """
     Computes the loss of the simplex based on the standard deviation.
 
@@ -102,7 +170,9 @@ def std_loss(simplex, values, value_scale):
     loss : float
     """
 
-    r = np.linalg.norm(np.std(values, axis=0))
+    # NumPy accepts sequences of array rows at runtime, too.
+    array_like = cast("Sequence[float] | Sequence[Sequence[float]] | _Array", values)
+    r = np.linalg.norm(np.std(array_like, axis=0))
     vol = volume(simplex)
 
     dim = len(simplex) - 1
@@ -110,7 +180,7 @@ def std_loss(simplex, values, value_scale):
     return r.flat * np.power(vol, 1.0 / dim) + vol
 
 
-def default_loss(simplex, values, value_scale):
+def default_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> float:
     """
     Computes the average of the volumes of the simplex.
 
@@ -128,14 +198,21 @@ def default_loss(simplex, values, value_scale):
     loss : float
     """
     if isinstance(values[0], Iterable):
-        pts = [(*x, *y) for x, y in zip(simplex, values)]
+        vectors = cast("Sequence[_PointLike]", values)
+        pts = [(*x, *y) for x, y in zip(simplex, vectors)]
     else:
-        pts = [(*x, y) for x, y in zip(simplex, values)]
+        pts = [(*x, y) for x, y in zip(simplex, cast("Sequence[float]", values))]
     return simplex_volume_in_embedding(pts)
 
 
 @uses_nth_neighbors(1)
-def triangle_loss(simplex, values, value_scale, neighbors, neighbor_values):
+def triangle_loss(
+    simplex: _PointsLike,
+    values: _Values,
+    value_scale: float,
+    neighbors: Sequence[_PointLike | None],
+    neighbor_values: Sequence[_Value | None],
+) -> float:
     """
     Computes the average of the volumes of the simplex combined with each
     neighbouring point.
@@ -159,23 +236,29 @@ def triangle_loss(simplex, values, value_scale, neighbors, neighbor_values):
     loss : float
     """
 
-    neighbors = [n for n in neighbors if n is not None]
-    neighbor_values = [v for v in neighbor_values if v is not None]
-    if len(neighbors) == 0:
+    known_neighbors = [n for n in neighbors if n is not None]
+    known_neighbor_values = [v for v in neighbor_values if v is not None]
+    if len(known_neighbors) == 0:
         return 0
 
     s = [(*x, *to_list(y)) for x, y in zip(simplex, values)]
-    n = [(*x, *to_list(y)) for x, y in zip(neighbors, neighbor_values)]
+    n = [(*x, *to_list(y)) for x, y in zip(known_neighbors, known_neighbor_values)]
 
     return sum(simplex_volume_in_embedding([*s, neighbor]) for neighbor in n) / len(
-        neighbors
+        known_neighbors
     )
 
 
-def curvature_loss_function(exploration=0.05):
+def curvature_loss_function(exploration: float = 0.05) -> _CurvatureLoss:
     # XXX: add doc-string!
     @uses_nth_neighbors(1)
-    def curvature_loss(simplex, values, value_scale, neighbors, neighbor_values):
+    def curvature_loss(
+        simplex: _PointsLike,
+        values: _Values,
+        value_scale: float,
+        neighbors: Sequence[_PointLike | None],
+        neighbor_values: Sequence[_Value | None],
+    ) -> float:
         """Compute the curvature loss of a simplex.
 
         Parameters
@@ -209,7 +292,9 @@ def curvature_loss_function(exploration=0.05):
     return curvature_loss
 
 
-def choose_point_in_simplex(simplex, transform=None):
+def choose_point_in_simplex(
+    simplex: _PointsLike, transform: _Array | None = None
+) -> _Array:
     """Choose a new point in inside a simplex.
 
     Pick the center of the simplex if the shape is nice (that is, the
@@ -237,12 +322,13 @@ def choose_point_in_simplex(simplex, transform=None):
     # otherwise: the center the longest edge
     center, _radius = circumsphere(simplex)
     if point_in_simplex(center, simplex):
-        point = np.average(simplex, axis=0)
+        point = np.average(cast("Sequence[Sequence[float]] | _Array", simplex), axis=0)
     else:
         distances = scipy.spatial.distance.pdist(simplex)
         distance_matrix = scipy.spatial.distance.squareform(distances)
         i, j = np.unravel_index(np.argmax(distance_matrix), distance_matrix.shape)
-        point = (simplex[i, :] + simplex[j, :]) / 2
+        vertices = cast("_Array", simplex)
+        point = (vertices[i, :] + vertices[j, :]) / 2
 
     if transform is not None:
         point = np.linalg.solve(transform.T, point)  # undo the transform
@@ -250,7 +336,9 @@ def choose_point_in_simplex(simplex, transform=None):
     return point
 
 
-def _simplex_evaluation_priority(key):
+def _simplex_evaluation_priority(
+    key: _QueueItem,
+) -> tuple[float, _Simplex, _Simplex]:
     # We round the loss to 8 digits such that losses
     # are equal up to numerical precision will be considered
     # to be equal. This is needed because we want the learner
@@ -324,32 +412,36 @@ class LearnerND(BaseLearner):
 
     # Class-level fallback so that learners restored from pickles made
     # before `triangulation_backend` existed keep working.
-    _triangulation_class = Triangulation
+    _triangulation_class: _TriangulationClass = Triangulation
+
+    data: OrderedDict[_Point, _Value]
+    pending_points: set[_Point]
 
     def __init__(
         self,
-        func,
-        bounds,
-        loss_per_simplex=None,
+        func: Callable[[_Point], _Value],
+        bounds: _Bounds,
+        loss_per_simplex: _Loss | _NeighborLoss | None = None,
         *,
-        anisotropic=False,
-        triangulation_backend="auto",
-    ):
+        anisotropic: bool = False,
+        triangulation_backend: str | _TriangulationClass = "auto",
+    ) -> None:
         self._triangulation_class = resolve_triangulation_class(triangulation_backend)
-        self._vdim = None
+        self._vdim: int | None = None
         # Prefer the Rust implementation of the default loss when the Rust
         # backend is active; it computes the same embedded simplex volume.
         self.loss_per_simplex = loss_per_simplex or rust_default_loss or default_loss
 
         if hasattr(self.loss_per_simplex, "nth_neighbors"):
-            if self.loss_per_simplex.nth_neighbors > 1:
+            loss_with_metadata = cast(_NeighborMetadata, self.loss_per_simplex)
+            if loss_with_metadata.nth_neighbors > 1:
                 raise NotImplementedError(
                     "The provided loss function wants "
                     "next-nearest neighboring simplices for the loss computation, "
                     "this feature is not yet implemented, either use "
                     "nth_neightbors = 0 or 1"
                 )
-            self.nth_neighbors = self.loss_per_simplex.nth_neighbors
+            self.nth_neighbors = loss_with_metadata.nth_neighbors
         else:
             self.nth_neighbors = 0
 
@@ -357,6 +449,8 @@ class LearnerND(BaseLearner):
         self.pending_points = set()
 
         self.bounds = bounds
+        self._bounds_points: list[_Point]
+        self._interior: scipy.spatial.Delaunay | None
         if isinstance(bounds, scipy.spatial.ConvexHull):
             hull_points = bounds.points[bounds.vertices]
             self._bounds_points = sorted(map(tuple, hull_points))
@@ -364,7 +458,9 @@ class LearnerND(BaseLearner):
             self._interior = scipy.spatial.Delaunay(self._bounds_points)
         else:
             self._bounds_points = sorted(map(tuple, itertools.product(*bounds)))
-            self._bbox = tuple(tuple(map(float, b)) for b in bounds)
+            self._bbox = tuple(
+                cast("tuple[float, float]", tuple(map(float, b))) for b in bounds
+            )
             self._interior = None
 
         self.ndim = len(self._bbox)
@@ -377,23 +473,23 @@ class LearnerND(BaseLearner):
                 f"LearnerND only supports dim >= 2 (got ndim={self.ndim})."
             )
 
-        self.function = func
-        self._tri = None
-        self._losses = {}
+        self.function: Callable[[_Point], _Value] = func
+        self._tri: TriangulationProtocol | None = None
+        self._losses: dict[_Simplex, float] = {}
 
-        self._pending_to_simplex = {}  # vertex → simplex
+        self._pending_to_simplex: dict[_Point, _Simplex] = {}  # vertex → simplex
 
         # triangulation of the pending points inside a specific simplex
-        self._subtriangulations = {}  # simplex → triangulation
+        self._subtriangulations: dict[_Simplex, TriangulationProtocol] = {}
 
         # scale to unit hypercube
         # for the input
         self._transform = np.linalg.inv(np.diag(np.diff(self._bbox).flat))
         # for the output
-        self._min_value = None
-        self._max_value = None
-        self._old_scale = None
-        self._output_multiplier = (
+        self._min_value: float | None = None
+        self._max_value: float | None = None
+        self._old_scale: float | None = None
+        self._output_multiplier: float = (
             1  # If we do not know anything, do not scale the values
         )
         self._recompute_losses_factor = 1.1
@@ -413,25 +509,30 @@ class LearnerND(BaseLearner):
         # so when popping an item, you should check that the simplex that has
         # been returned has not been deleted. This checking is done by
         # _pop_highest_existing_simplex
-        self._simplex_queue = SortedKeyList(key=_simplex_evaluation_priority)
+        self._simplex_queue: _SimplexQueue = SortedKeyList(
+            key=_simplex_evaluation_priority
+        )
 
-    def new(self) -> LearnerND:
+    def new(self) -> Self:
         """Create a new learner with the same function and bounds."""
-        return LearnerND(
-            self.function,
-            self.bounds,
-            self.loss_per_simplex,
-            anisotropic=self.anisotropic,
-            triangulation_backend=self._triangulation_class,
+        return cast(
+            "Self",
+            LearnerND(
+                self.function,
+                self.bounds,
+                self.loss_per_simplex,
+                anisotropic=self.anisotropic,
+                triangulation_backend=self._triangulation_class,
+            ),
         )
 
     @property
-    def npoints(self):
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
     @property
-    def vdim(self):
+    def vdim(self) -> int:
         """Length of the output of ``learner.function``.
         If the output is unsized (when it's a scalar)
         then `vdim = 1`.
@@ -441,12 +542,12 @@ class LearnerND(BaseLearner):
         if self._vdim is None and self.data:
             try:
                 value = next(iter(self.data.values()))
-                self._vdim = len(value)
+                self._vdim = len(cast(Sized, value))
             except TypeError:
                 self._vdim = 1
         return self._vdim if self._vdim is not None else 1
 
-    def to_numpy(self):
+    def to_numpy(self) -> _Array:
         """Data as NumPy array of size ``(npoints, dim+vdim)``, where ``dim`` is the
         size of the input dimension and ``vdim`` is the length of the return value
         of ``learner.function``."""
@@ -457,7 +558,7 @@ class LearnerND(BaseLearner):
             return ("x", "y", "z")[: self.ndim]
         return tuple(f"x{i}" for i in range(self.ndim))
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
@@ -507,14 +608,14 @@ class LearnerND(BaseLearner):
             assign_defaults(self.function, df, function_prefix)
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(
         self,
         df: pandas.DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         point_names: tuple[str, ...] | None = None,
         value_name: str = "value",
-    ):
+    ) -> None:
         """Load data from a `pandas.DataFrame`.
 
         If ``with_default_function_args`` is True, then ``learner.function``'s
@@ -545,17 +646,17 @@ class LearnerND(BaseLearner):
             )
 
     @property
-    def bounds_are_done(self):
+    def bounds_are_done(self) -> bool:
         return all(p in self.data for p in self._bounds_points)
 
-    def _ip(self):
+    def _ip(self) -> interpolate.LinearNDInterpolator:
         """A `scipy.interpolate.LinearNDInterpolator` instance
         containing the learner's data."""
         # XXX: take our own triangulation into account when generating the _ip
         return interpolate.LinearNDInterpolator(self.points, self.values)
 
     @property
-    def tri(self):
+    def tri(self) -> TriangulationProtocol | None:
         """An `adaptive.learner.triangulation.Triangulation` instance
         with all the points of the learner."""
         if self._tri is not None:
@@ -573,16 +674,16 @@ class LearnerND(BaseLearner):
         return self._tri
 
     @property
-    def values(self):
+    def values(self) -> npt.NDArray[np.float64]:
         """Get the values from `data` as a numpy array."""
         return np.array(list(self.data.values()), dtype=float)
 
     @property
-    def points(self):
+    def points(self) -> npt.NDArray[np.float64]:
         """Get the points from `data` as a numpy array."""
         return np.array(list(self.data.keys()), dtype=float)
 
-    def tell(self, point, value):
+    def tell(self, point: Iterable[float], value: _Value | None) -> None:
         point = tuple(point)
         if point in self.data:
             return  # we already know about the point
@@ -608,13 +709,13 @@ class LearnerND(BaseLearner):
             to_delete, to_add = tri.add_point(point, simplex, transform=self._transform)
             self._update_losses(to_delete, to_add)
 
-    def get_local_transform_matrix(self, simplex):
+    def get_local_transform_matrix(self, simplex: _Simplex | None) -> _Array:
         scale = self._transform
 
-        if simplex is None or self.tri is None or not self.anisotropic:
+        if simplex is None or (tri := self.tri) is None or not self.anisotropic:
             return scale
 
-        neighbors = set.union(*[self.tri.vertex_to_simplices[i] for i in simplex])
+        neighbors = set.union(*[tri.vertex_to_simplices[i] for i in simplex])
         indices = set.union(set(), *neighbors)
 
         points = np.array([self.points[i] for i in indices])
@@ -650,11 +751,11 @@ class LearnerND(BaseLearner):
         m = np.dot(scale_along_gradient, scale)
         return m.T
 
-    def _simplex_exists(self, simplex):
+    def _simplex_exists(self, simplex: Iterable[int]) -> bool:
         simplex = tuple(sorted(simplex))
-        return simplex in self.tri.simplices
+        return simplex in cast(TriangulationProtocol, self.tri).simplices
 
-    def inside_bounds(self, point):
+    def inside_bounds(self, point: _PointLike) -> bool | np.bool_:
         """Check whether a point is inside the bounds."""
         if self._interior is not None:
             return self._interior.find_simplex(point, tol=1e-8) >= 0
@@ -664,7 +765,9 @@ class LearnerND(BaseLearner):
                 (mn - eps) <= p <= (mx + eps) for p, (mn, mx) in zip(point, self._bbox)
             )
 
-    def tell_pending(self, point, *, simplex=None):
+    def tell_pending(
+        self, point: Iterable[float], *, simplex: _Simplex | None = None
+    ) -> None:
         point = tuple(point)
         if not self.inside_bounds(point):
             return
@@ -680,54 +783,67 @@ class LearnerND(BaseLearner):
                 continue
             self._update_subsimplex_losses(simpl, to_add)
 
-    def _simplices_containing_point(self, point, simplex=None):
+    def _simplices_containing_point(
+        self, point: _Point, simplex: _Simplex | None = None
+    ) -> list[_Simplex]:
         """All simplices of the triangulation containing `point`, found from
         the `simplex` hint when given."""
-        if hasattr(self.tri, "simplices_containing"):
+        tri = cast(TriangulationProtocol, self.tri)
+        if hasattr(tri, "simplices_containing"):
             # Rust backend: one call instead of a point_in_simplex loop.
-            return self.tri.simplices_containing(point, simplex=simplex)
+            return cast(_BatchedTriangulation, tri).simplices_containing(
+                point, simplex=simplex
+            )
 
-        simplex = tuple(simplex or self.tri.locate_point(point))
+        simplex = tuple(simplex or tri.locate_point(point))
         if not simplex:
             return []
             # Simplex is empty if the pending point is outside the
             # triangulation, then you do not have subtriangles
 
-        simplices = [self.tri.vertex_to_simplices[i] for i in simplex]
+        simplices = [tri.vertex_to_simplices[i] for i in simplex]
         neighbors = set.union(*simplices)
         # Neighbours also includes the simplex itself
-        return [s for s in neighbors if self.tri.point_in_simplex(point, s)]
+        return [s for s in neighbors if tri.point_in_simplex(point, s)]
 
-    def _add_pending_point_to_simplex(self, point, simplex):
+    def _add_pending_point_to_simplex(
+        self, point: _Point, simplex: _Simplex
+    ) -> tuple[_SimplexSet, _SimplexSet]:
         """Insert `point` into the subtriangulation of `simplex`, which must
         contain the point."""
         if simplex not in self._subtriangulations:
-            vertices = self.tri.get_vertices(simplex)
+            vertices = cast(TriangulationProtocol, self.tri).get_vertices(simplex)
             self._subtriangulations[simplex] = self._triangulation_class(vertices)
 
         self._pending_to_simplex[point] = simplex
         return self._subtriangulations[simplex].add_point(point)
 
-    def _try_adding_pending_point_to_simplex(self, point, simplex):
+    def _try_adding_pending_point_to_simplex(
+        self, point: _Point, simplex: _Simplex
+    ) -> tuple[_SimplexSet, _SimplexSet] | tuple[None, None]:
         # try to insert it
-        if not self.tri.point_in_simplex(point, simplex):
+        if not cast(TriangulationProtocol, self.tri).point_in_simplex(point, simplex):
             return None, None
         return self._add_pending_point_to_simplex(point, simplex)
 
-    def _update_subsimplex_losses(self, simplex, new_subsimplices):
+    def _update_subsimplex_losses(
+        self, simplex: _Simplex, new_subsimplices: Iterable[_Simplex]
+    ) -> None:
         loss = self._losses[simplex]
 
-        loss_density = loss / self.tri.volume(simplex)
+        loss_density = loss / cast(TriangulationProtocol, self.tri).volume(simplex)
         subtriangulation = self._subtriangulations[simplex]
         for subsimplex in new_subsimplices:
             subloss = subtriangulation.volume(subsimplex) * loss_density
             self._simplex_queue.add((subloss, simplex, subsimplex))
 
-    def _ask_and_tell_pending(self, n=1):
+    def _ask_and_tell_pending(self, n: int = 1) -> tuple[list[_Point], list[float]]:
         xs, losses = zip(*(self._ask() for _ in range(n)))
         return list(xs), list(losses)
 
-    def ask(self, n, tell_pending=True):
+    def ask(
+        self, n: int, tell_pending: bool = True
+    ) -> tuple[list[_Point], list[float]]:
         """Chose points for learners."""
         if not tell_pending:
             with restore(self):
@@ -735,7 +851,7 @@ class LearnerND(BaseLearner):
         else:
             return self._ask_and_tell_pending(n)
 
-    def _ask_bound_point(self):
+    def _ask_bound_point(self) -> tuple[_Point, float]:
         # get the next bound point that is still available
         new_point = next(
             p
@@ -745,7 +861,7 @@ class LearnerND(BaseLearner):
         self.tell_pending(new_point)
         return new_point, np.inf
 
-    def _ask_point_without_known_simplices(self):
+    def _ask_point_without_known_simplices(self) -> tuple[_Point, float]:
         assert not self._bounds_available
         # pick a random point inside the bounds
         # XXX: change this into picking a point based on volume loss
@@ -754,13 +870,12 @@ class LearnerND(BaseLearner):
         p = None
         while p is None or not self.inside_bounds(p):
             r = np.array([self._random.random() for _ in range(self.ndim)])
-            p = r * a + b
-            p = tuple(p)
+            p = tuple(r * a + b)
 
         self.tell_pending(p)
         return p, np.inf
 
-    def _pop_highest_existing_simplex(self):
+    def _pop_highest_existing_simplex(self) -> _QueueItem:
         # find the simplex with the highest loss, we do need to check that the
         # simplex hasn't been deleted yet
         while len(self._simplex_queue):
@@ -768,14 +883,14 @@ class LearnerND(BaseLearner):
             loss, simplex, subsimplex = self._simplex_queue.pop(0)
             if (
                 subsimplex is None
-                and simplex in self.tri.simplices
+                and simplex in cast(TriangulationProtocol, self.tri).simplices
                 and simplex not in self._subtriangulations
             ):
                 return abs(loss), simplex, subsimplex
             if (
                 subsimplex is not None
                 and simplex in self._subtriangulations
-                and simplex in self.tri.simplices
+                and simplex in cast(TriangulationProtocol, self.tri).simplices
                 and subsimplex in self._subtriangulations[simplex].simplices
             ):
                 return abs(loss), simplex, subsimplex
@@ -787,15 +902,16 @@ class LearnerND(BaseLearner):
             "  be a simplex available if LearnerND.tri() is not None."
         )
 
-    def _ask_best_point(self):
-        assert self.tri is not None
+    def _ask_best_point(self) -> tuple[_Point, float]:
+        tri = self.tri
+        assert tri is not None
 
         while True:
             loss, simplex, subsimplex = self._pop_highest_existing_simplex()
 
             if subsimplex is None:
                 # We found a real simplex and want to subdivide it
-                points = self.tri.get_vertices(simplex)
+                points = tri.get_vertices(simplex)
             else:
                 # We found a pending simplex and want to subdivide it
                 subtri = self._subtriangulations[simplex]
@@ -815,13 +931,13 @@ class LearnerND(BaseLearner):
             return point_new, loss
 
     @property
-    def _bounds_available(self):
+    def _bounds_available(self) -> bool:
         return any(
             (p not in self.pending_points and p not in self.data)
             for p in self._bounds_points
         )
 
-    def _ask(self):
+    def _ask(self) -> tuple[_Point, float]:
         if self._bounds_available:
             return self._ask_bound_point()  # O(1)
 
@@ -833,27 +949,33 @@ class LearnerND(BaseLearner):
 
         return self._ask_best_point()  # O(log N)
 
-    def _compute_loss(self, simplex):
+    def _compute_loss(self, simplex: _Simplex) -> float:
         # get the loss
-        vertices = self.tri.get_vertices(simplex)
+        tri = cast(TriangulationProtocol, self.tri)
+        vertices = tri.get_vertices(simplex)
         values = [self.data[tuple(v)] for v in vertices]
 
         # scale them to a cube with sides 1
-        vertices = vertices @ self._transform
-        values = self._output_multiplier * np.array(values)
+        scaled_vertices = vertices @ self._transform
+        scaled_values = self._output_multiplier * np.array(values)
 
         if self.nth_neighbors == 0:
             # compute the loss on the scaled simplex
-            loss = self.loss_per_simplex(vertices, values, self._output_multiplier)
+            loss_function = cast("_Loss", self.loss_per_simplex)
+            loss = loss_function(
+                scaled_vertices, scaled_values, self._output_multiplier
+            )
             if isinstance(loss, np.ndarray):
                 return float(loss.item())
             return float(loss)
 
         # We do need the neighbors
-        neighbors = self.tri.get_opposing_vertices(simplex)
+        neighbors = tri.get_opposing_vertices(simplex)
 
-        neighbor_points = self.tri.get_vertices(neighbors)
-        neighbor_values = [self.data.get(x, None) for x in neighbor_points]
+        neighbor_vertices = tri.get_vertices(neighbors)
+        data = cast("Mapping[_Point | None, _Value]", self.data)
+        neighbor_values = [data.get(x, None) for x in neighbor_vertices]
+        neighbor_points = cast("list[_Point | _Array | None]", neighbor_vertices)
 
         for i, point in enumerate(neighbor_points):
             if point is not None:
@@ -861,21 +983,27 @@ class LearnerND(BaseLearner):
 
         for i, value in enumerate(neighbor_values):
             if value is not None:
-                neighbor_values[i] = self._output_multiplier * value
+                # NumPy's scalar multiplication also handles sequence outputs.
+                neighbor_values[i] = self._output_multiplier * cast(
+                    "float | _Array", value
+                )
 
+        neighbor_loss_function = cast("_NeighborLoss", self.loss_per_simplex)
         return float(
-            self.loss_per_simplex(
-                vertices,
-                values,
+            neighbor_loss_function(
+                scaled_vertices,
+                scaled_values,
                 self._output_multiplier,
-                neighbor_points,
+                cast("list[_Array | None]", neighbor_points),
                 neighbor_values,
             )
         )
 
-    def _update_losses(self, to_delete: set, to_add: set):
+    def _update_losses(
+        self, to_delete: _SimplexSet, to_add: _SimplexSet | _SimplicesProxy
+    ) -> None:
         # XXX: add the points outside the triangulation to this as well
-        pending_points_unbound = set()
+        pending_points_unbound: set[_Point] = set()
 
         for simplex in to_delete:
             loss = self._losses.pop(simplex, None)
@@ -903,9 +1031,9 @@ class LearnerND(BaseLearner):
 
         if self.nth_neighbors:
             points_of_added_simplices = set.union(*[set(s) for s in to_add])
+            tri = cast(TriangulationProtocol, self.tri)
             neighbors = (
-                self.tri.get_simplices_attached_to_points(points_of_added_simplices)
-                - to_add
+                tri.get_simplices_attached_to_points(points_of_added_simplices) - to_add
             )
             for simplex in neighbors:
                 loss = self._compute_loss(simplex)
@@ -919,7 +1047,7 @@ class LearnerND(BaseLearner):
                     simplex, self._subtriangulations[simplex].simplices
                 )
 
-    def _recompute_all_losses(self):
+    def _recompute_all_losses(self) -> None:
         """Recompute all losses and pending losses."""
         # amortized O(N) complexity
         if self.tri is None:
@@ -943,11 +1071,11 @@ class LearnerND(BaseLearner):
             )
 
     @property
-    def _scale(self):
+    def _scale(self) -> float:
         # get the output scale
-        return self._max_value - self._min_value
+        return cast(float, self._max_value) - cast(float, self._min_value)
 
-    def _update_range(self, new_output):
+    def _update_range(self, new_output: _Value) -> bool:
         if self._min_value is None or self._max_value is None:
             # this is the first point, nothing to do, just set the range
             self._min_value = np.min(new_output)
@@ -977,7 +1105,7 @@ class LearnerND(BaseLearner):
         if self._old_scale == 0:
             scale_factor = math.inf if self._scale > 0 else 1
         else:
-            scale_factor = self._scale / self._old_scale
+            scale_factor = self._scale / cast(float, self._old_scale)
         if scale_factor > self._recompute_losses_factor:
             self._old_scale = self._scale
             self._recompute_all_losses()
@@ -985,12 +1113,12 @@ class LearnerND(BaseLearner):
         return False
 
     @cache_latest
-    def loss(self, real=True):
+    def loss(self, real: bool = True) -> float:
         # XXX: compute pending loss if real == False
         losses = self._losses if self.tri is not None else {}
         return max(losses.values()) if losses else float("inf")
 
-    def remove_unfinished(self):
+    def remove_unfinished(self) -> None:
         # XXX: implement this method
         self.pending_points = set()
         self._subtriangulations = {}
@@ -1000,7 +1128,7 @@ class LearnerND(BaseLearner):
     # Plotting related stuff #
     ##########################
 
-    def plot(self, n=None, tri_alpha=0):
+    def plot(self, n: int | None = None, tri_alpha: float = 0) -> Overlay:
         """Plot the function we want to learn, only works in 2D.
 
         Parameters
@@ -1028,7 +1156,8 @@ class LearnerND(BaseLearner):
                 # Calculate how many grid points are needed.
                 # factor from A=√3/4 * a² (equilateral triangle)
                 scale_factor = np.prod(np.diag(self._transform))
-                a_sq = np.sqrt(np.min(self.tri.volumes()) * scale_factor)
+                tri = cast(TriangulationProtocol, self.tri)
+                a_sq = np.sqrt(np.min(tri.volumes()) * scale_factor)
                 n = max(10, int(0.658 / a_sq))
 
             xs = ys = np.linspace(0, 1, n)
@@ -1039,9 +1168,8 @@ class LearnerND(BaseLearner):
             im = hv.Image(np.rot90(z), bounds=lbrt)
 
             if tri_alpha:
-                points = np.array(
-                    [self.tri.get_vertices(s) for s in self.tri.simplices]
-                )
+                tri = cast(TriangulationProtocol, self.tri)
+                points = np.array([tri.get_vertices(s) for s in tri.simplices])
                 points = np.pad(
                     points[:, [0, 1, 2, 0], :],
                     pad_width=((0, 0), (0, 1), (0, 0)),
@@ -1058,7 +1186,9 @@ class LearnerND(BaseLearner):
             line_width=0.5, alpha=tri_alpha, tools=[]
         )
 
-    def plot_slice(self, cut_mapping, n=None):
+    def plot_slice(
+        self, cut_mapping: Mapping[int, float], n: int | None = None
+    ) -> Image | Overlay | Path:
         """Plot a 1D or 2D interpolated slice of a N-dimensional function.
 
         Parameters
@@ -1085,8 +1215,8 @@ class LearnerND(BaseLearner):
                 for i in range(self.ndim)
             ]
             ind = next(i for i in range(self.ndim) if i not in cut_mapping)
-            x = values[ind]
-            y = self._ip()(*values)
+            x = cast("_Array", values[ind])
+            y = cast(_SliceInterpolator, self._ip())(*values)
             p = hv.Path((x, y))
 
             # Plot with 5% margins such that the boundary points are visible
@@ -1103,7 +1233,8 @@ class LearnerND(BaseLearner):
                 # Calculate how many grid points are needed.
                 # factor from A=√3/4 * a² (equilateral triangle)
                 scale_factor = np.prod(np.diag(self._transform))
-                a_sq = np.sqrt(np.min(self.tri.volumes()) * scale_factor)
+                tri = cast(TriangulationProtocol, self.tri)
+                a_sq = np.sqrt(np.min(tri.volumes()) * scale_factor)
                 n = max(10, int(0.658 / a_sq))
 
             xs = ys = np.linspace(0, 1, n)
@@ -1121,7 +1252,7 @@ class LearnerND(BaseLearner):
             lbrt = np.reshape(lbrt, (2, 2)).T.flatten().tolist()
 
             if len(self.data) >= 4:
-                z = self._ip()(*values).squeeze()
+                z = cast(_SliceInterpolator, self._ip())(*values).squeeze()
                 im = hv.Image(np.rot90(z), bounds=lbrt)
             else:
                 im = hv.Image([], bounds=lbrt)
@@ -1130,7 +1261,9 @@ class LearnerND(BaseLearner):
         else:
             raise ValueError("Only 1 or 2-dimensional plots can be generated.")
 
-    def plot_3D(self, with_triangulation=False, return_fig=False):
+    def plot_3D(
+        self, with_triangulation: bool = False, return_fig: bool = False
+    ) -> Figure | None:
         """Plot the learner's data in 3D using plotly.
 
         Does *not* work with the
@@ -1153,10 +1286,13 @@ class LearnerND(BaseLearner):
 
         plots = []
 
-        vertices = self.tri.vertices
+        tri = cast(TriangulationProtocol, self.tri)
+        vertices = tri.vertices
         if with_triangulation:
-            Xe, Ye, Ze = [], [], []
-            for simplex in self.tri.simplices:
+            Xe: list[float | None] = []
+            Ye: list[float | None] = []
+            Ze: list[float | None] = []
+            for simplex in tri.simplices:
                 for s in itertools.combinations(simplex, 2):
                     Xe += [vertices[i][0] for i in s] + [None]
                     Ye += [vertices[i][1] for i in s] + [None]
@@ -1174,7 +1310,7 @@ class LearnerND(BaseLearner):
             )
 
         Xn, Yn, Zn = zip(*vertices)
-        colors = [self.data[p] for p in self.tri.vertices]
+        colors = [self.data[p] for p in vertices]
         marker = {
             "symbol": "circle",
             "size": 3,
@@ -1215,7 +1351,9 @@ class LearnerND(BaseLearner):
 
         return fig if return_fig else plotly.offline.iplot(fig)
 
-    def _get_iso(self, level=0.0, which="surface"):
+    def _get_iso(
+        self, level: float = 0.0, which: Literal["line", "surface"] = "surface"
+    ) -> tuple[list[_Array], list[list[int]]]:
         if which == "surface":
             if self.ndim != 3 or self.vdim != 1:
                 raise Exception(
@@ -1231,15 +1369,17 @@ class LearnerND(BaseLearner):
             get_surface = False
             get_line = True
 
-        vertices = []  # index -> (x,y,z)
-        faces_or_lines = []  # tuple of indices of the corner points
+        vertices: list[_Array] = []  # index -> (x,y,z)
+        faces_or_lines: list[list[int]] = []  # indices of the corner points
+        tri = cast(TriangulationProtocol, self.tri)
+        data = cast("Mapping[_Point, float]", self.data)  # scalar output checked above
 
         @functools.lru_cache
-        def _get_vertex_index(a, b):
-            vertex_a = self.tri.vertices[a]
-            vertex_b = self.tri.vertices[b]
-            value_a = self.data[vertex_a]
-            value_b = self.data[vertex_b]
+        def _get_vertex_index(a: int, b: int) -> int:
+            vertex_a = tri.vertices[a]
+            vertex_b = tri.vertices[b]
+            value_a = data[vertex_a]
+            value_b = data[vertex_b]
 
             da = abs(value_a - level)
             db = abs(value_b - level)
@@ -1251,11 +1391,11 @@ class LearnerND(BaseLearner):
             vertices.append(new_pt)
             return new_index
 
-        for simplex in self.tri.simplices:
-            plane_or_line = []
+        for simplex in tri.simplices:
+            plane_or_line: list[int] = []
             for a, b in itertools.combinations(simplex, 2):
-                va = self.data[self.tri.vertices[a]]
-                vb = self.data[self.tri.vertices[b]]
+                va = data[tri.vertices[a]]
+                vb = data[tri.vertices[b]]
                 if min(va, vb) < level <= max(va, vb):
                     vi = _get_vertex_index(a, b)
                     should_add = True
@@ -1274,8 +1414,8 @@ class LearnerND(BaseLearner):
                 faces_or_lines.append(plane_or_line)
 
         if len(faces_or_lines) == 0:
-            r_min = min(self.data[v] for v in self.tri.vertices)
-            r_max = max(self.data[v] for v in self.tri.vertices)
+            r_min = min(data[v] for v in tri.vertices)
+            r_max = max(data[v] for v in tri.vertices)
 
             raise ValueError(
                 f"Could not draw isosurface for level={level}, as"
@@ -1285,7 +1425,12 @@ class LearnerND(BaseLearner):
 
         return vertices, faces_or_lines
 
-    def plot_isoline(self, level=0.0, n=None, tri_alpha=0):
+    def plot_isoline(
+        self,
+        level: float | Iterable[float] = 0.0,
+        n: int | None = None,
+        tri_alpha: float = 0,
+    ) -> Overlay | Path:
         """Plot the isoline at a specific level, only works in 2D.
 
         Parameters
@@ -1322,7 +1467,7 @@ class LearnerND(BaseLearner):
         contour = hv.Path(paths).opts(color="black")
         return plot * contour
 
-    def plot_isosurface(self, level=0.0, hull_opacity=0.2):
+    def plot_isosurface(self, level: float = 0.0, hull_opacity: float = 0.2) -> None:
         """Plots a linearly interpolated isosurface.
 
         This is the 3D analog of an isoline. Does *not* work with the
@@ -1366,21 +1511,20 @@ class LearnerND(BaseLearner):
         hull_mesh = self._get_hull_mesh(opacity=hull_opacity)
         return plotly.offline.iplot([isosurface, hull_mesh])
 
-    def _get_hull_mesh(self, opacity=0.2):
+    def _get_hull_mesh(self, opacity: float = 0.2) -> Mesh3d:
         plotly = ensure_plotly()
         hull = scipy.spatial.ConvexHull(self._bounds_points)
 
         # Find the colors of each plane, giving triangles which are coplanar
         # the same color, such that a square face has the same color.
-        color_dict = {}
+        color_dict: dict[_Simplex, tuple[int, ...]] = {}
 
-        def _get_plane_color(simplex):
+        def _get_plane_color(simplex: Iterable[int]) -> tuple[int, ...]:
             simplex = tuple(simplex)
             # If the volume of the two triangles combined is zero then they
             # belong to the same plane.
             for simplex_key, color in color_dict.items():
-                points = [hull.points[i] for i in set(simplex_key + simplex)]
-                points = np.array(points)
+                points = np.array([hull.points[i] for i in set(simplex_key + simplex)])
                 if np.linalg.matrix_rank(points[1:] - points[0]) < 3:
                     return color
                 if scipy.spatial.ConvexHull(points).volume < 1e-5:
@@ -1411,9 +1555,9 @@ class LearnerND(BaseLearner):
             lighting=lighting,
         )
 
-    def _get_data(self):
+    def _get_data(self) -> dict[str, Any]:
         return deepcopy(self.__dict__)
 
-    def _set_data(self, state):
+    def _set_data(self, state: Mapping[str, Any]) -> None:
         for k, v in state.items():
             setattr(self, k, v)
