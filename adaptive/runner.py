@@ -500,9 +500,11 @@ class AsyncRunner(BaseRunner):
         stop requesting more points.
         If not provided, the runner will run forever (or stop when no more
         points can be added), or until ``runner.task.cancel()`` is called.
-        When the goal is reached, points that the executor is already
-        computing are waited for and told to the learner, as in
-        `BlockingRunner`; ``runner.cancel()`` does not wait for them.
+        When a goal is reached, including a time-based goal, the runner waits
+        for points already running that the executor cannot cancel, as in
+        `BlockingRunner`. It tells the learner their results as they finish.
+        ``runner.cancel()`` does not wait for them unless
+        ``shutdown_executor=True``.
     loss_goal : float, optional
         Convenience argument, use instead of ``goal``. The end condition for the
         calculation. Stop when the loss is smaller than this value.
@@ -660,14 +662,16 @@ class AsyncRunner(BaseRunner):
         """Cancel the points still queued in the executor, and wait for the
         ones it is already computing, which cannot be cancelled, to tell
         their results to the learner, as `BlockingRunner` does."""
-        running = [
+        pending = {
             fut
             for fut, executor_future in self._executor_futures.items()
             if not executor_future.cancel()
-        ]
-        if running:
-            await asyncio.wait(running)
-            self._process_futures({fut for fut in running if not fut.cancelled()})
+        }
+        while pending:
+            done, pending = await asyncio.wait(
+                pending, return_when=asyncio.FIRST_COMPLETED
+            )
+            self._process_futures({fut for fut in done if not fut.cancelled()})
 
     def status(self) -> str:
         """Return the runner status as a string.

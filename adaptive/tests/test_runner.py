@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
@@ -101,29 +102,86 @@ def test_points_running_at_the_goal_are_told(runner_type):
 
 def test_cancel_does_not_wait_for_running_points():
     # Only a goal waits for the points being computed: cancel() stops at once.
-    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
 
     def f(x):
         if x == 1:
-            started.set()
-            time.sleep(3)
+            runner.ioloop.call_soon_threadsafe(runner.cancel)
+            release.wait(timeout=5)
+            finished.set()
         return x
 
-    executor = ThreadPoolExecutor(2)
-    runner = AsyncRunner(Learner1D(f, (-1, 1)), goal=lambda _: False, executor=executor)
+    with ThreadPoolExecutor(2) as executor:
+        learner = Learner1D(f, (-1, 1))
+        runner = AsyncRunner(learner, goal=lambda _: False, executor=executor)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                runner.block_until_done()
+            assert runner.status() == "cancelled"
+            assert not finished.is_set()
+        finally:
+            release.set()
 
-    async def cancel_once_started():
-        while not started.is_set():
-            await asyncio.sleep(0.01)
-        runner.cancel()
 
-    start = time.time()
-    runner.ioloop.run_until_complete(cancel_once_started())
-    with pytest.raises(asyncio.CancelledError):
-        runner.block_until_done()
-    assert time.time() - start < 1.5
-    assert runner.status() == "cancelled"
-    executor.shutdown(wait=False)
+@contextmanager
+def _goal_drain_runner(*, fail_second=False):
+    all_started = threading.Barrier(3)
+    release_second = threading.Event()
+    release = threading.Event()
+    straggler_finished = threading.Event()
+
+    def f(x):
+        all_started.wait(timeout=5)
+        if x == 2:
+            assert release_second.wait(timeout=5)
+            if fail_second:
+                raise ValueError("boom")
+        elif x == 3:
+            release.wait(timeout=5)
+            straggler_finished.set()
+        return x
+
+    class NotifyingLearner(Learner1D):
+        def tell(self, x, y):
+            super().tell(x, y)
+            if x == 1:
+                # Point 2 can finish only after point 1 satisfies the goal.
+                release_second.set()
+            elif x == 2:
+                second_told.set_result(None)
+
+    with ThreadPoolExecutor(3) as executor:
+        learner = NotifyingLearner(f, (1, 3))
+        runner = AsyncRunner(learner, npoints_goal=1, executor=executor)
+        second_told = runner.ioloop.create_future()
+        try:
+            yield runner, second_told, straggler_finished
+        finally:
+            release_second.set()
+            release.set()
+
+
+def test_cancel_during_goal_drain_preserves_finished_points():
+    with _goal_drain_runner() as (runner, second_told, straggler_finished):
+        second_told.add_done_callback(lambda _: runner.cancel())
+        with pytest.raises(asyncio.CancelledError):
+            runner.block_until_done()
+        assert runner.status() == "cancelled"
+        assert set(runner.learner.data) == {1, 2}
+        assert not runner.learner.pending_points
+        assert not straggler_finished.is_set()
+
+
+def test_error_during_goal_drain_fails_immediately():
+    with _goal_drain_runner(fail_second=True) as (runner, _, straggler_finished):
+        with pytest.raises(RuntimeError) as exc_info:
+            runner.block_until_done()
+        cause = exc_info.value.__cause__
+        assert isinstance(cause, ValueError)
+        assert str(cause) == "boom"
+        assert runner.status() == "failed"
+        assert not straggler_finished.is_set()
 
 
 # --- Test with different executors
