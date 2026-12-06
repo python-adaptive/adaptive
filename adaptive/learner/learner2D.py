@@ -3,7 +3,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, MutableSequence, Sequence, Sized
+from collections.abc import Callable, Iterable, Sequence, Sized
 from copy import copy
 from math import sqrt
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
@@ -812,7 +812,7 @@ class Learner2D(BaseLearner):
         if isinstance(losses, np.ndarray):
             if losses.dtype.kind in "iu" or not losses.flags.writeable:
                 losses = losses.astype(float)
-        elif not isinstance(losses, MutableSequence):
+        elif not isinstance(losses, list):
             losses = list(losses)
         interp = cast("_LinearInterpolatorData", ip)
 

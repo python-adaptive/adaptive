@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import array
 import asyncio
 import inspect
 import pickle
@@ -180,8 +181,13 @@ def test_integrator_bounds(bounds: Sequence[float] | NDArray[Any]) -> None:
 
 @pytest.mark.parametrize(
     "loss_per_triangle",
-    [triangle_loss, lambda _: np.array([2, 1], dtype=np.int64), lambda _: (2.0, 1.0)],
-    ids=["list", "integer-array", "tuple"],
+    [
+        triangle_loss,
+        lambda _: np.array([2, 1], dtype=np.int64),
+        lambda _: array.array("i", [2, 1]),
+        lambda _: (2.0, 1.0),
+    ],
+    ids=["list", "numpy-integer-array", "integer-array", "tuple"],
 )
 def test_learner2d_accepts_custom_loss_results(
     loss_per_triangle: Callable[..., Any],
