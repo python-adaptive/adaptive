@@ -178,14 +178,25 @@ def test_integrator_bounds(bounds: Sequence[float] | NDArray[Any]) -> None:
     np.testing.assert_array_equal(restored.bounds, bounds)
 
 
-def test_learner2d_loss_accepts_list_results() -> None:
-    learner = Learner2D(sum, [(0.0, 1.0), (0.0, 1.0)], loss_per_triangle=triangle_loss)
+@pytest.mark.parametrize(
+    "loss_per_triangle",
+    [triangle_loss, lambda _: np.array([2, 1], dtype=np.int64), lambda _: (2.0, 1.0)],
+    ids=["list", "integer-array", "tuple"],
+)
+def test_learner2d_accepts_custom_loss_results(
+    loss_per_triangle: Callable[..., Any],
+) -> None:
+    learner = Learner2D(
+        sum, [(0.0, 1.0), (0.0, 1.0)], loss_per_triangle=loss_per_triangle
+    )
     points, _ = learner.ask(4)
     assert len(points) == 4
     for point in points:
         learner.tell(point, learner.function(point))
     assert isinstance(learner.loss(), float)
     assert np.isfinite(learner.loss())
+    points, _ = learner.ask(2)
+    assert len(points) == 2
 
 
 def test_std_loss_returns_array() -> None:

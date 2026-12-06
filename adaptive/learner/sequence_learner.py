@@ -98,7 +98,7 @@ class SequenceLearner(BaseLearner):
         sequence: Sequence[Any],
     ) -> None:
         self._original_function = function
-        self.function = _IgnoreFirstArgument(function)
+        self.function: Callable[..., Any] = _IgnoreFirstArgument(function)
         # prefer range(len(...)) over enumerate to avoid slowdowns
         # when passing lazy sequences
         indices = range(len(sequence))

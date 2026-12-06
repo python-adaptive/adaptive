@@ -103,6 +103,32 @@ def square(x: float) -> float:
     return x**2
 
 
+def vectorized_square(
+    x: float | NDArray[np.float64], *, scale: float = 1.0
+) -> float | NDArray[np.float64]:
+    return scale * x**2
+
+
+def check_callback_arguments() -> None:
+    learner = Learner1D(vectorized_square, (0.0, 1.0))
+    xs = np.linspace(0.0, 1.0, 5)
+    assert np.allclose(learner.function(xs), xs**2)
+    assert learner.function(0.5, scale=2.0) == 0.5
+
+
+def integer_triangle_loss(ip: LinearNDInterpolator) -> NDArray[np.int64]:
+    return np.array([2, 1], dtype=np.int64)
+
+
+def check_integer_triangle_loss() -> None:
+    learner = Learner2D(sum, [(0.0, 1.0)] * 2, loss_per_triangle=integer_triangle_loss)
+    for point in learner.ask(4)[0]:
+        learner.tell(point, learner.function(point))
+    assert learner.loss() == 2.0
+    points, _ = learner.ask(2)
+    assert len(points) == 2
+
+
 def sample_point(seed_x: tuple[int, float]) -> float:
     return square(seed_x[1])
 

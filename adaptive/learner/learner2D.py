@@ -3,7 +3,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sequence, Sized
+from collections.abc import Callable, Iterable, MutableSequence, Sequence, Sized
 from copy import copy
 from math import sqrt
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
@@ -43,7 +43,9 @@ _Value: TypeAlias = (
     | Iterable[float]
     | NDArray[np.floating | np.integer]
 )
-_TriangleLoss: TypeAlias = Callable[[Any], NDArray[np.floating] | list[float]]
+_TriangleLoss: TypeAlias = Callable[
+    [Any], NDArray[np.floating[Any] | np.integer[Any]] | Sequence[float]
+]
 _State: TypeAlias = tuple[
     bytes,
     tuple[_Point, _Point],
@@ -507,7 +509,7 @@ class Learner2D(BaseLearner):
 
         self._bounds_points = cast(list[_Point], list(itertools.product(*bounds)))
         self._stack.update(dict.fromkeys(self._bounds_points, np.inf))
-        self.function = function
+        self.function: Callable[..., Any] = function
         self._ip: LinearNDInterpolator | None = None
         self._ip_combined: LinearNDInterpolator | None = None
 
@@ -805,6 +807,13 @@ class Learner2D(BaseLearner):
         ip = self._interpolator_combined()
 
         losses = self.loss_per_triangle(ip)
+        # Point selection marks used triangles with -inf. Copy only results
+        # that cannot be updated in place.
+        if isinstance(losses, np.ndarray):
+            if losses.dtype.kind in "iu" or not losses.flags.writeable:
+                losses = losses.astype(float)
+        elif not isinstance(losses, MutableSequence):
+            losses = list(losses)
         interp = cast("_LinearInterpolatorData", ip)
 
         # np.clip results in numerical precision problems
@@ -815,7 +824,7 @@ class Learner2D(BaseLearner):
         points_new = []
         losses_new = []
         for _j, _ in enumerate(losses):
-            jsimplex = np.argmax(losses)
+            jsimplex = int(np.argmax(losses))
             tri = interp.tri
             triangle = tri.points[tri.simplices[jsimplex]]
             point = choose_point_in_triangle(triangle, max_badness=5)

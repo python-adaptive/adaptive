@@ -485,7 +485,7 @@ class LearnerND(BaseLearner):
                 f"LearnerND only supports dim >= 2 (got ndim={self.ndim})."
             )
 
-        self.function: Callable[[_Point], Any] = func
+        self.function: Callable[..., Any] = func
         self._tri: _LearnerTriangulation | None = None
         self._losses: dict[_Simplex, float] = {}
 

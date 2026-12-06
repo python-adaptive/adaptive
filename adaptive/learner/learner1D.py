@@ -298,7 +298,7 @@ class Learner1D(BaseLearner):
     ) -> None:
         # NumPy bounds participate in the same arithmetic without coercion.
         bounds = cast("Sequence[float]", bounds)
-        self.function: Callable[[float], Any] = function
+        self.function: Callable[..., Any] = function
         self.nth_neighbors: int = getattr(loss_per_interval, "nth_neighbors", 0)
 
         self.loss_per_interval: _IntervalLossCallback = (

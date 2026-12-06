@@ -81,7 +81,7 @@ class AverageLearner(BaseLearner):
 
         self.data = {}
         self.pending_points = set()
-        self.function: Callable[[int], Any] = function
+        self.function: Callable[..., Any] = function
         self.atol = atol
         self.rtol = rtol
         self.npoints = 0

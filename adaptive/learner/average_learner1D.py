@@ -89,7 +89,6 @@ class AverageLearner1D(Learner1D):
     # The public sampling interface uses (seed, x) rather than x, while
     # the inherited interval calculations still use the real coordinate x.
     if TYPE_CHECKING:
-        function: Callable[[Point], Any]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
         pending_points: set[Point]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
         data: dict[float, float]  # type: ignore[assignment]  # ty: ignore[incompatible-attribute-override]
 
