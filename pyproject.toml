@@ -91,6 +91,9 @@ docs = [
 [tool.setuptools.packages.find]
 include = ["adaptive.*", "adaptive"]
 
+[tool.setuptools.package-data]
+adaptive = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["adaptive"]
 addopts = "--durations=5 --cov --cov-append --cov-fail-under=70 -vvv --cov-report="
@@ -114,6 +117,26 @@ output = ".coverage.xml"
 [tool.mypy]
 ignore_missing_imports = true
 python_version = "3.11"
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = ["adaptive.tests.*"]
+disallow_untyped_defs = false
+check_untyped_defs = false
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+exclude = ["adaptive/tests/**"]
+
+[tool.ty.analysis]
+respect-type-ignore-comments = true
+allowed-unresolved-imports = ["adaptive_triangulation", "mpi4py.**", "uvloop"]
 
 [tool.ruff]
 line-length = 88
@@ -123,10 +146,8 @@ target-version = "py311"
 select = ["B", "C", "E", "F", "W", "T", "B9", "I", "UP"]
 ignore = [
     "T20",     # flake8-print
-    "ANN101",  # Missing type annotation for {name} in method
     "S101",    # Use of assert detected
     "PD901",   # df is a bad variable name. Be kinder to your future self.
-    "ANN401",  # Dynamically typed expressions (typing.Any) are disallowed in {name}
     "D402",    # First line should not be the function's signature
     "PLW0603", # Using the global statement to update `X` is discouraged
     "D401",    # First line of docstring should be in imperative mood

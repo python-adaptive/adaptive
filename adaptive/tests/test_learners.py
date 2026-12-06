@@ -545,7 +545,7 @@ def test_learner_performance_is_invariant_under_scaling(
 
     l_kwargs = dict(learner_kwargs)
     bounds = xscale * np.array(l_kwargs["bounds"])
-    bounds = tuple((bounds).tolist())  # to satisfy typeguard tests
+    bounds = tuple((bounds).tolist())
     l_kwargs["bounds"] = bounds
 
     def scale_x(x):
