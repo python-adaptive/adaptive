@@ -500,6 +500,11 @@ class AsyncRunner(BaseRunner):
         stop requesting more points.
         If not provided, the runner will run forever (or stop when no more
         points can be added), or until ``runner.task.cancel()`` is called.
+        When a goal is reached, including a time-based goal, the runner waits
+        for points already running that the executor cannot cancel, as in
+        `BlockingRunner`. It tells the learner their results as they finish.
+        ``runner.cancel()`` does not wait for them unless
+        ``shutdown_executor=True``.
     loss_goal : float, optional
         Convenience argument, use instead of ``goal``. The end condition for the
         calculation. Stop when the loss is smaller than this value.
@@ -612,6 +617,10 @@ class AsyncRunner(BaseRunner):
         )
         self.ioloop = ioloop if ioloop is not None else _get_or_create_event_loop()
 
+        # The executor's own future behind each pending task, so that `_run`
+        # can tell a point that is still queued from one already running.
+        self._executor_futures: dict[asyncio.Future, concurrent.Future] = {}
+
         # When the learned function is 'async def', we run it
         # directly on the event loop, and not in the executor.
         # The *whole point* of allowing learning of async functions is so that
@@ -638,8 +647,31 @@ class AsyncRunner(BaseRunner):
         ioloop = self.ioloop
         if inspect.iscoroutinefunction(self.learner.function):
             return ioloop.create_task(self.learner.function(x))
-        else:
-            return ioloop.run_in_executor(self.executor, self.learner.function, x)
+        # What `ioloop.run_in_executor` does, keeping the executor's future.
+        executor_future = self.executor.submit(self.learner.function, x)
+        future = asyncio.wrap_future(executor_future, loop=ioloop)
+        self._executor_futures[future] = executor_future
+        return future
+
+    def _process_futures(self, done_futs: set[FutureTypes]) -> None:
+        for fut in done_futs:
+            self._executor_futures.pop(fut, None)  # type: ignore[arg-type]
+        super()._process_futures(done_futs)
+
+    async def _tell_running_points(self) -> None:
+        """Cancel the points still queued in the executor, and wait for the
+        ones it is already computing, which cannot be cancelled, to tell
+        their results to the learner, as `BlockingRunner` does."""
+        pending = {
+            fut
+            for fut, executor_future in self._executor_futures.items()
+            if not executor_future.cancel()
+        }
+        while pending:
+            done, pending = await asyncio.wait(
+                pending, return_when=asyncio.FIRST_COMPLETED
+            )
+            self._process_futures({fut for fut in done if not fut.cancelled()})
 
     def status(self) -> str:
         """Return the runner status as a string.
@@ -774,16 +806,24 @@ class AsyncRunner(BaseRunner):
         if self._get_max_tasks() < 1:
             raise RuntimeError("Executor has no workers")
 
+        goal_reached = False
         try:
             while not self.goal(self.learner):
                 futures = self._get_futures()
                 done, _ = await asyncio.wait(futures, return_when=first_completed)  # type: ignore[arg-type,type-var]
                 self._process_futures(done)
+            goal_reached = True
         finally:
-            remaining = self._remove_unfinished()
-            if remaining:
-                await asyncio.wait(remaining)  # type: ignore[type-var]
-            self._cleanup()
+            try:
+                # Only a reached goal waits: `cancel()` and errors stop at once.
+                if goal_reached:
+                    await self._tell_running_points()
+            finally:
+                remaining = self._remove_unfinished()
+                if remaining:
+                    await asyncio.wait(remaining)  # type: ignore[type-var]
+                self._executor_futures.clear()
+                self._cleanup()
 
     def elapsed_time(self) -> float:
         """Return the total time elapsed since the runner
