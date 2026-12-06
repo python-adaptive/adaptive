@@ -57,7 +57,6 @@ test = [
     "pytest-timeout",
     "pytest-xdist",
     "pre_commit",
-    "typeguard",
     "coverage",
 ]
 dev = ["adaptive[test,nox,notebook,other]"]
@@ -91,6 +90,9 @@ docs = [
 
 [tool.setuptools.packages.find]
 include = ["adaptive.*", "adaptive"]
+
+[tool.setuptools.package-data]
+adaptive = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["adaptive"]

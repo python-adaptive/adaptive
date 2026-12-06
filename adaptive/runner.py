@@ -25,9 +25,15 @@ from adaptive.utils import SequentialExecutor
 FutureTypes: TypeAlias = concurrent.Future | asyncio.Future
 
 if TYPE_CHECKING:
+    import distributed
     import holoviews
+    import ipyparallel
 
-    from ._types import ExecutorTypes
+    ExecutorTypes: TypeAlias = (
+        concurrent.Executor | distributed.Client | ipyparallel.Client
+    )
+else:
+    ExecutorTypes = concurrent.Executor
 
 
 with_ipyparallel = find_spec("ipyparallel") is not None
