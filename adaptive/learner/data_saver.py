@@ -68,9 +68,7 @@ class DataSaver(BaseLearner, Generic[LearnerType]):
         return getattr(self.learner, attr)
 
     @copy_docstring_from(BaseLearner.tell)
-    def tell(
-        self, x: Any, result: Any
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell(self, x: Any, result: Any) -> None:
         y = self.arg_picker(result)
         self.extra_data[x] = result
         self.learner.tell(x, y)

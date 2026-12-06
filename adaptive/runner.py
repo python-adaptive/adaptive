@@ -19,7 +19,13 @@ import loky
 
 from adaptive import BalancingLearner, DataSaver, IntegratorLearner, SequenceLearner
 from adaptive.learner.base_learner import BaseLearner, LearnerType
-from adaptive.notebook_integration import in_ipynb, live_info, live_plot
+from adaptive.notebook_integration import (
+    Dimensioned,
+    DynamicMap,
+    in_ipynb,
+    live_info,
+    live_plot,
+)
 from adaptive.utils import SequentialExecutor
 
 FutureTypes: TypeAlias = concurrent.Future | asyncio.Future
@@ -29,7 +35,6 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     import distributed.cfexecutor
-    import holoviews
     import ipyparallel.client.view
     import mpi4py.futures
 
@@ -292,8 +297,8 @@ class BaseRunner(Generic[LearnerType], metaclass=abc.ABCMeta):
                 self._to_retry.pop(pid, None)
                 self._tracebacks.pop(pid, None)
                 x = self._id_to_point.pop(pid)
-                if self.do_log:
-                    cast("list[_LogEntry]", self.log).append(("tell", x, y))
+                if self.log is not None:
+                    self.log.append(("tell", x, y))
                 self.learner.tell(x, y)
 
     def _get_futures(
@@ -304,8 +309,8 @@ class BaseRunner(Generic[LearnerType], metaclass=abc.ABCMeta):
         # that have started since the last iteration.
         n_new_tasks = max(0, self._get_max_tasks() - len(self._pending_tasks))
 
-        if self.do_log:
-            cast("list[_LogEntry]", self.log).append(("ask", n_new_tasks))
+        if self.log is not None:
+            self.log.append(("ask", n_new_tasks))
 
         pids, _ = self._ask(n_new_tasks)
 
@@ -705,11 +710,11 @@ class AsyncRunner(BaseRunner[LearnerType]):
     def live_plot(
         self,
         *,
-        plotter: Callable[[LearnerType], holoviews.Element] | None = None,
+        plotter: Callable[[LearnerType], Dimensioned] | None = None,
         update_interval: float = 2.0,
         name: str | None = None,
         normalize: bool = True,
-    ) -> holoviews.DynamicMap:
+    ) -> DynamicMap:
         """Live plotting of the learner's data.
 
         Parameters

@@ -19,7 +19,7 @@ jobs:
     - name: Install dependencies and type checkers
       run: |
         uv venv --python 3.13
-        uv pip install '.[test,other,notebook]' scipy-stubs pandas-stubs ty mypy==2.4.1
+        uv pip install '.[test,other,notebook]' scipy-stubs==1.18.1.1 pandas-stubs==3.1.2.261202 ty==1.2.0 mypy==2.4.1
     - name: Run ty
       run: .venv/bin/ty check --error-on-warning --python .venv adaptive tests/typing_contract.py
     - name: Run mypy

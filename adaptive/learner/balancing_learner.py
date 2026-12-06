@@ -9,6 +9,8 @@ from operator import itemgetter
 from os import PathLike
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeAlias, cast
 
+import numpy as np
+
 from adaptive.learner.base_learner import BaseLearner, LearnerType
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import cache_latest, named_product, restore
@@ -17,6 +19,7 @@ if TYPE_CHECKING:
     from typing import Protocol, SupportsIndex
 
     from holoviews.core import Dimensioned, DynamicMap, HoloMap
+    from pandas import DataFrame
 
     class _HasNSamples(Protocol):
         @property
@@ -38,14 +41,20 @@ except ModuleNotFoundError:
     with_pandas = False
 
 
-def dispatch(child_functions: list[Callable[..., Any]], arg: _Point) -> Any:
+if not TYPE_CHECKING:
+    DataFrame = pandas.DataFrame if with_pandas else Any
+
+
+def dispatch(child_functions: list[Callable[..., Any]], arg: _PointInput) -> Any:
     index, x = arg
     return child_functions[index](x)
 
 
 STRATEGY_TYPE: TypeAlias = Literal["loss_improvements", "loss", "npoints", "cycle"]
 
+_Index: TypeAlias = int | np.integer[Any]
 _Point: TypeAlias = tuple[int, Any]
+_PointInput: TypeAlias = tuple[_Index, Any]
 _NamedDimensions: TypeAlias = tuple[Sequence[str], Iterable[tuple[Any, ...]]]
 CDIMS_TYPE: TypeAlias = Sequence[dict[str, Any]] | _NamedDimensions | None
 
@@ -117,9 +126,9 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         # pickle the whole learner.
         self.function = partial(dispatch, [lrn.function for lrn in self.learners])
 
-        self._ask_cache: dict[int, tuple[list[Any], list[float]]] = {}
-        self._loss: dict[int, float] = {}
-        self._pending_loss: dict[int, float] = {}
+        self._ask_cache: dict[_Index, tuple[list[Any], list[float]]] = {}
+        self._loss: dict[_Index, float] = {}
+        self._pending_loss: dict[_Index, float] = {}
         self._cdims_default = cdims
 
         if len({learner.__class__ for learner in self.learners}) > 1:
@@ -314,14 +323,14 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         else:
             return self._ask_and_tell(n)
 
-    def tell(self, x: _Point, y: Any) -> None:
+    def tell(self, x: _PointInput, y: Any) -> None:
         index, x_ = x
         self._ask_cache.pop(index, None)
         self._loss.pop(index, None)
         self._pending_loss.pop(index, None)
         self.learners[index].tell(x_, y)
 
-    def tell_pending(self, x: _Point) -> None:
+    def tell_pending(self, x: _PointInput) -> None:
         index, x_ = x
         self._ask_cache.pop(index, None)
         self._loss.pop(index, None)
@@ -499,7 +508,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
 
     def to_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         self, index_name: str = "learner_index", **kwargs: Any
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a concatenated `pandas.DataFrame` from child learners.
 
         Parameters
@@ -532,7 +541,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         return df
 
     def load_dataframe(  # type: ignore[override]  # ty: ignore[incompatible-method-override]
-        self, df: pandas.DataFrame, index_name: str = "learner_index", **kwargs: Any
+        self, df: DataFrame, index_name: str = "learner_index", **kwargs: Any
     ) -> None:
         """Load the data from a `pandas.DataFrame` into the child learners.
 

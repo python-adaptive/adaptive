@@ -134,6 +134,9 @@ python-version = "3.11"
 [tool.ty.src]
 exclude = ["adaptive/tests/**"]
 
+[tool.ty.rules]
+lost-keyword-for-regular-parameter = "ignore"
+
 [tool.ty.analysis]
 respect-type-ignore-comments = true
 allowed-unresolved-imports = ["adaptive_triangulation", "mpi4py.**", "uvloop"]

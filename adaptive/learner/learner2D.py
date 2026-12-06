@@ -71,9 +71,6 @@ if TYPE_CHECKING:
     class _CloughTocherData(Protocol):
         grad: NDArray[np.float64]
 
-    class _HasMax(Protocol):
-        def max(self) -> float: ...
-
 else:
     HoloMap = Overlay = Any
 
@@ -782,9 +779,7 @@ class Learner2D(BaseLearner):
         (xmin, xmax), (ymin, ymax) = self.bounds
         return xmin <= x <= xmax and ymin <= y <= ymax
 
-    def tell(
-        self, point: _PointInput, value: _Value
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell(self, point: _PointInput, value: _Value) -> None:
         xy = cast(_Point, tuple(point))
         self.data[xy] = value
         if not self.inside_bounds(xy):
@@ -794,9 +789,7 @@ class Learner2D(BaseLearner):
         self._ip_combined = None
         self._stack.pop(xy, None)
 
-    def tell_pending(
-        self, point: _PointInput
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell_pending(self, point: _PointInput) -> None:
         xy = cast(_Point, tuple(point))
         if not self.inside_bounds(xy):
             return
@@ -884,8 +877,7 @@ class Learner2D(BaseLearner):
             return np.inf
         ip = self.interpolator(scaled=True) if real else self._interpolator_combined()
         losses = self.loss_per_triangle(ip)
-        # Unlike point selection, loss reporting expects an array result.
-        return cast("_HasMax", losses).max()
+        return float(np.max(losses))
 
     def remove_unfinished(self) -> None:
         self.pending_points = set()
@@ -983,6 +975,6 @@ class Learner2D(BaseLearner):
         function_pickle, bounds, loss_per_triangle, _stack, data = state
         function = cloudpickle.loads(function_pickle)
         # Retain virtual dispatch for subclasses that reuse this pickle state.
-        cast(Any, self).__init__(function, bounds, loss_per_triangle)
+        type(self).__init__(self, function, bounds, loss_per_triangle)
         self._set_data(data)
         self._stack = _stack

@@ -1,5 +1,7 @@
 import inspect
 import pickle
+import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from functools import partial
 from importlib.resources import files
@@ -27,6 +29,8 @@ from adaptive import (
 )
 from adaptive import types as legacy_types
 from adaptive.learner.base_learner import uses_nth_neighbors
+from adaptive.learner.learner2D import triangle_loss
+from adaptive.learner.learnerND import std_loss
 from adaptive.notebook_integration import live_info, should_update
 from adaptive.runner import BaseRunner, Runner
 
@@ -41,6 +45,14 @@ if TYPE_CHECKING:
 
 def test_py_typed_marker() -> None:
     assert files("adaptive").joinpath("py.typed").is_file()
+
+
+def test_legacy_types_attribute_in_fresh_interpreter() -> None:
+    subprocess.run(
+        [sys.executable, "-c", "import adaptive; assert adaptive.types.Real"],
+        check=True,
+        timeout=20,
+    )
 
 
 def test_legacy_numeric_aliases():
@@ -79,6 +91,8 @@ def test_uses_nth_neighbors_preserves_signature_and_identity() -> None:
         utils.save,
         utils.load,
         BalancingLearner.plot,
+        BalancingLearner.to_dataframe,
+        BalancingLearner.load_dataframe,
         BalancingLearner.save,
         BalancingLearner.load,
         DataSaver.save,
@@ -143,3 +157,19 @@ def test_integrator_bounds(bounds: Sequence[float] | NDArray[Any]) -> None:
     restored = pickle.loads(pickle.dumps(learner))
     assert type(restored.bounds) is type(bounds)
     np.testing.assert_array_equal(restored.bounds, bounds)
+
+
+def test_learner2d_loss_accepts_list_results() -> None:
+    learner = Learner2D(sum, [(0.0, 1.0), (0.0, 1.0)], loss_per_triangle=triangle_loss)
+    points, _ = learner.ask(4)
+    assert len(points) == 4
+    for point in points:
+        learner.tell(point, learner.function(point))
+    assert isinstance(learner.loss(), float)
+    assert np.isfinite(learner.loss())
+
+
+def test_std_loss_returns_array() -> None:
+    result = std_loss([(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)], [1.0, 2.0, 3.0], 1.0)
+    assert isinstance(result, np.ndarray)
+    assert result.shape == (1,)

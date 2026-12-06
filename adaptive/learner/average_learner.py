@@ -193,9 +193,7 @@ class AverageLearner(BaseLearner):
                 self.tell_pending(p)
         return points, loss_improvements
 
-    def tell(
-        self, n: _Seed, value: _Sample
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell(self, n: _Seed, value: _Sample) -> None:
         if n in self.data:
             # The point has already been added before.
             return
@@ -206,9 +204,7 @@ class AverageLearner(BaseLearner):
         self.sum_f_sq += value**2
         self.npoints += 1
 
-    def tell_pending(
-        self, n: _Seed
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell_pending(self, n: _Seed) -> None:
         self.pending_points.add(n)
 
     @property

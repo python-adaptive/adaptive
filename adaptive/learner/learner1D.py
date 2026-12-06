@@ -11,8 +11,10 @@ import cloudpickle
 import numpy as np
 from numpy.typing import NDArray
 
+from adaptive.learner._sorted_types import ItemSortedDict, SortedDict
 from adaptive.learner.base_learner import (
     BaseLearner,
+    _Bound,
     uses_nth_neighbors,
 )
 from adaptive.learner.learnerND import volume
@@ -33,35 +35,10 @@ except ModuleNotFoundError:
     with_pandas = False
 
 
-_Key = TypeVar("_Key")
-_Value = TypeVar("_Value")
-
 if TYPE_CHECKING:
-    from collections.abc import KeysView
-
     from holoviews.core import Overlay
-
-    # The sorted mapping libraries are not typed. Their classes extend dict,
-    # but keys() also supports indexing and slicing in sorted order.
-    class _SortedKeys(KeysView[_Key], Sequence[_Key]): ...
-
-    class SortedDict(dict[_Key, _Value]):
-        def keys(self) -> _SortedKeys[_Key]: ...  # type: ignore[override]  # ty: ignore[incompatible-method-override]
-        def bisect_left(self, key: _Key) -> int: ...
-        def index(self, key: _Key) -> int: ...
-        def peekitem(self, index: int = -1) -> tuple[_Key, _Value]: ...
-
-    class ItemSortedDict(SortedDict[_Key, _Value]):
-        def __init__(
-            self,
-            key: Callable[[_Key, _Value], object],
-            mapping: Mapping[_Key, _Value] = ...,
-        ) -> None: ...
 else:
     Overlay = Any
-
-    from sortedcollections.recipes import ItemSortedDict
-    from sortedcontainers.sorteddict import SortedDict
 
 Interval: TypeAlias = tuple[float, float]
 _Qual: TypeAlias = tuple[float, float, int]
@@ -71,7 +48,7 @@ NeighborsType: TypeAlias = SortedDict[float, list[float | None]]
 _ScaledValue: TypeAlias = float | NDArray[Any]
 # The bulk tell path can store user-supplied sequences without conversion.
 Value: TypeAlias = _ScaledValue | Sequence[float]
-_Bounds: TypeAlias = Sequence[float] | NDArray[Any]
+_Bounds: TypeAlias = Sequence[_Bound] | NDArray[Any]
 # Callers may specialize the tuples for their configured neighbor count and
 # scalar or vector output; the learner does not know either statically.
 _IntervalLossCallback: TypeAlias = Callable[[Any, Any], float]
@@ -319,6 +296,8 @@ class Learner1D(BaseLearner):
         bounds: _Bounds,
         loss_per_interval: _IntervalLossCallback | None = None,
     ) -> None:
+        # NumPy bounds participate in the same arithmetic without coercion.
+        bounds = cast("Sequence[float]", bounds)
         self.function: Callable[[float], Any] = function
         self.nth_neighbors: int = getattr(loss_per_interval, "nth_neighbors", 0)
 
@@ -520,16 +499,12 @@ class Learner1D(BaseLearner):
         end = i + nn + 2
 
         xs = [self._get_point_by_index(i) for i in range(start, end)]
-        # The key lookup misses for an absent neighbor, represented by None.
-        ys = [self.data.get(cast(float, x), None) for x in xs]
+        ys = [self.data.get(x) if x is not None else None for x in xs]
 
         xs_scaled = tuple(self._scale_x(x) for x in xs)
         ys_scaled = tuple(self._scale_y(y) for y in ys)
 
-        # The loss's nth_neighbors metadata determines whether the tuples
-        # include optional neighboring points, or just the interval itself.
-        loss = cast("NeighborLoss", self.loss_per_interval)
-        return loss(xs_scaled, ys_scaled)
+        return self.loss_per_interval(xs_scaled, ys_scaled)
 
     def _update_interpolated_loss_in_interval(
         self, x_left: float | None, x_right: float | None
@@ -545,7 +520,8 @@ class Learner1D(BaseLearner):
         a, b = x_left, None
         dx = x_right - x_left
         while b != x_right:
-            b = cast(float, self.neighbors_combined[a][1])
+            b = self.neighbors_combined[a][1]
+            assert b is not None
             self.losses_combined[a, b] = (b - a) * loss / dx
             a = b
 
@@ -559,7 +535,8 @@ class Learner1D(BaseLearner):
         a, b = self._find_neighbors(x, self.neighbors_combined)
 
         # (a, b) is splitted into (a, x) and (x, b) so if (a, b) exists
-        self.losses_combined.pop(cast(Interval, (a, b)), None)
+        if a is not None and b is not None:
+            self.losses_combined.pop((a, b), None)
 
         if real:
             # We need to update all interpolated losses in the interval
@@ -571,14 +548,14 @@ class Learner1D(BaseLearner):
 
             # Since 'x' is in between (x_left, x_right),
             # we get rid of the interval.
-            old_interval = cast(Interval, (x_left, x_right))
-            self.losses.pop(old_interval, None)
-            self.losses_combined.pop(old_interval, None)
+            if x_left is not None and x_right is not None:
+                self.losses.pop((x_left, x_right), None)
+                self.losses_combined.pop((x_left, x_right), None)
         elif x_left is not None and x_right is not None:
             # 'x' happens to be in between two real points,
             # so we can interpolate the losses.
             # Combined neighbors exist when there are real neighbors.
-            a, b = cast("Interval", (a, b))
+            assert a is not None and b is not None
             dx = x_right - x_left
             loss = self.losses[x_left, x_right]
             self.losses_combined[a, x] = (x - a) * loss / dx
@@ -608,12 +585,10 @@ class Learner1D(BaseLearner):
         if x not in neighbors:  # The point is new
             x_left, x_right = self._find_neighbors(x, neighbors)
             neighbors[x] = [x_left, x_right]
-            left: list[float | None] = neighbors.get(cast(float, x_left), [None, None])
-            left[1] = x
-            right: list[float | None] = neighbors.get(
-                cast(float, x_right), [None, None]
-            )
-            right[0] = x
+            if x_left is not None:
+                neighbors[x_left][1] = x
+            if x_right is not None:
+                neighbors[x_right][0] = x
 
     def _update_scale(self, x: float, y: _ScaledValue) -> None:
         """Update the scale with which the x and y-values are scaled.
@@ -730,7 +705,7 @@ class Learner1D(BaseLearner):
 
         # Find the intervals for which the losses should be calculated.
         intervals, intervals_combined = (
-            [(x_m, cast(float, x_r)) for x_m, (_, x_r) in neighbors.items()][:-1]
+            [(x_m, x_r) for x_m, (_, x_r) in neighbors.items() if x_r is not None]
             for neighbors in (self.neighbors, self.neighbors_combined)
         )
 
@@ -932,7 +907,7 @@ class Learner1D(BaseLearner):
         function_bytes, bounds, loss_per_interval, losses, losses_combined, data = state
         function = cloudpickle.loads(function_bytes)
         # Retain virtual dispatch for AverageLearner1D and other subclasses.
-        cast(Any, self).__init__(function, bounds, loss_per_interval)
+        type(self).__init__(self, function, bounds, loss_per_interval)
         self._set_data(data)
         self.losses.update(losses)
         self.losses_combined.update(losses_combined)

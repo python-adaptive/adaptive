@@ -15,7 +15,7 @@ from scipy.linalg import norm
 from sortedcontainers import SortedSet
 
 from adaptive.learner import integrator_coeffs as coeff
-from adaptive.learner.base_learner import BaseLearner
+from adaptive.learner.base_learner import BaseLearner, _Bound
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import assign_defaults, cache_latest, restore
 
@@ -353,7 +353,7 @@ class _Interval:
         return " ".join(lst)
 
 
-_Bounds: TypeAlias = Sequence[float] | NDArray[Any]
+_Bounds: TypeAlias = Sequence[_Bound] | NDArray[Any]
 _Data: TypeAlias = tuple[
     list[_Interval],
     dict[float, float],
@@ -435,9 +435,7 @@ class IntegratorLearner(BaseLearner):
         assert self.first_ival.done_leaves is not None
         return self.first_ival.done_leaves
 
-    def tell(
-        self, point: float, value: float
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell(self, point: float, value: float) -> None:
         if point not in self.x_mapping:
             raise ValueError(f"Point {point} doesn't belong to any interval")
         self.data[point] = value
@@ -729,5 +727,5 @@ class IntegratorLearner(BaseLearner):
         function_pickle, bounds, tol, data = state
         function = cloudpickle.loads(function_pickle)
         # Retain virtual dispatch for subclasses that reuse this pickle state.
-        cast(Any, self).__init__(function, bounds, tol)
+        type(self).__init__(self, function, bounds, tol)
         self._set_data(data)

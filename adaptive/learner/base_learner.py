@@ -3,9 +3,10 @@ from __future__ import annotations
 import abc
 from collections.abc import Callable
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeAlias, TypeVar, cast
 
 import cloudpickle
+import numpy as np
 
 from adaptive.utils import load, save
 
@@ -81,6 +82,7 @@ def uses_nth_neighbors(
 
 
 DataType = dict[Any, Any]
+_Bound: TypeAlias = float | np.floating[Any] | np.integer[Any]
 
 
 class BaseLearner(abc.ABC):

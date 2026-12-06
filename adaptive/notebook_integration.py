@@ -17,14 +17,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
     from typing import Protocol
 
-    from holoviews import DynamicMap, Element
+    from holoviews.core import Dimensioned, DynamicMap
     from ipywidgets import HTML
 
     # IPython supplies this as a builtin; it is absent outside IPython.
     get_ipython: Callable[[], object]
 
     class _Plottable(Protocol):
-        def plot(self) -> Element: ...
+        def plot(self) -> Dimensioned: ...
 
     class _HasSamples(Protocol):
         @property
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
         def _cache(self) -> Mapping[str, float]: ...
 
 else:
-    DynamicMap = Element = HTML = Any
+    DynamicMap = Dimensioned = HTML = Any
 
 
 _holoviews_enabled = False
@@ -124,7 +124,7 @@ active_plotting_tasks: dict[Hashable, asyncio.Task[None]] = {}
 def live_plot(
     runner: adaptive.AsyncRunner[LearnerType],
     *,
-    plotter: Callable[[LearnerType], Element] | None = None,
+    plotter: Callable[[LearnerType], Dimensioned] | None = None,
     update_interval: float = 2,
     name: Hashable = None,
     normalize: bool = True,
@@ -163,7 +163,7 @@ def live_plot(
     if name in active_plotting_tasks:
         active_plotting_tasks[name].cancel()
 
-    def plot_generator() -> Iterator[Element]:
+    def plot_generator() -> Iterator[Dimensioned]:
         while True:
             if not plotter:
                 yield cast("_Plottable", runner.learner).plot()

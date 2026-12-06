@@ -106,7 +106,7 @@ class _BatchedTriangulation(TriangulationProtocol, Protocol):
 
 
 _TriangulationClass: TypeAlias = type[TriangulationProtocol]
-_TriangulationType = TypeVar("_TriangulationType", bound=TriangulationProtocol)
+_TriangulationType = TypeVar("_TriangulationType")
 
 # Minimal version that is a complete drop-in for the learners: includes the
 # degenerate-simplex fix for curvature losses, plus the batched
@@ -176,8 +176,8 @@ def resolve_triangulation_class(backend: str = "auto") -> _TriangulationClass: .
 
 
 def resolve_triangulation_class(
-    backend: str | _TriangulationClass = "auto",
-) -> _TriangulationClass:
+    backend: str | type[Any] = "auto",
+) -> type[Any]:
     """Return the `Triangulation` class to use for *backend*.
 
     Parameters
@@ -205,7 +205,6 @@ def resolve_triangulation_class(
 
 TRIANGULATION_BACKEND: str = _select_backend()
 
-Triangulation: _TriangulationClass
 rust_default_loss: Callable[[npt.NDArray[Any], npt.NDArray[Any], float], float] | None
 
 if TYPE_CHECKING or TRIANGULATION_BACKEND != "rust":
@@ -233,10 +232,11 @@ else:
         simplex_volume_in_embedding,
     )
 
-if TRIANGULATION_BACKEND == "rust":
-    from adaptive_triangulation import Triangulation as _RustTriangulation
-
-    Triangulation = cast(_TriangulationClass, _RustTriangulation)
+if TYPE_CHECKING:
+    # Both implementations expose the Python class's core interface.
+    from adaptive.learner.triangulation import Triangulation as Triangulation
+elif TRIANGULATION_BACKEND == "rust":
+    from adaptive_triangulation import Triangulation
 
     # The Rust implementation of `adaptive.learner.learnerND.default_loss`,
     # which `LearnerND` prefers when no loss is given. Defined here (rather
@@ -246,9 +246,7 @@ if TRIANGULATION_BACKEND == "rust":
 
     rust_default_loss = _rust_default_loss
 else:
-    from adaptive.learner.triangulation import Triangulation as _PythonTriangulation
-
-    Triangulation = _PythonTriangulation
+    from adaptive.learner.triangulation import Triangulation
 
     rust_default_loss = None
 

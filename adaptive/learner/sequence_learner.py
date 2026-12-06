@@ -31,6 +31,12 @@ except ModuleNotFoundError:
 _Index: TypeAlias = int | np.integer[Any]
 PointType: TypeAlias = tuple[_Index, Any]
 
+if TYPE_CHECKING:
+
+    class _IndexedSequence(Sequence[Any]):
+        # Built-in sequences accept NumPy integers through __index__.
+        def __getitem__(self, index: _Index | slice, /) -> Any: ...
+
 
 class _IgnoreFirstArgument:
     """Remove the first argument from the call signature.
@@ -98,7 +104,7 @@ class SequenceLearner(BaseLearner):
         indices = range(len(sequence))
         self._to_do_indices: MutableSet[_Index] = SortedSet(indices)
         self._ntotal = len(sequence)
-        self.sequence = copy(sequence)
+        self.sequence = cast("_IndexedSequence", copy(sequence))
         self.data = SortedDict()
         self.pending_points = set()
 
@@ -115,7 +121,7 @@ class SequenceLearner(BaseLearner):
         for index in self._to_do_indices:
             if len(points) >= n:
                 break
-            point = self.sequence[cast(int, index)]
+            point = self.sequence[index]
             indices.append(index)
             points.append((index, point))
             loss_improvements.append(1 / self._ntotal)
@@ -139,17 +145,13 @@ class SequenceLearner(BaseLearner):
             self._to_do_indices.add(i)
         self.pending_points = set()
 
-    def tell(
-        self, point: PointType, value: Any
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell(self, point: PointType, value: Any) -> None:
         index, _ = point
         self.data[index] = value
         self.pending_points.discard(index)
         self._to_do_indices.discard(index)
 
-    def tell_pending(
-        self, point: PointType
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell_pending(self, point: PointType) -> None:
         index, _ = point
         self.pending_points.add(index)
         self._to_do_indices.discard(index)
@@ -218,7 +220,7 @@ class SequenceLearner(BaseLearner):
             ys = [self.data.get(i, pd.NA) for i in indices]
         else:
             indices, ys = zip(*self.data.items()) if self.data else ([], [])
-            sequence = [self.sequence[cast(int, i)] for i in indices]
+            sequence = [self.sequence[i] for i in indices]
 
         df = pandas.DataFrame(indices, columns=[index_name])
         df[x_name] = sequence

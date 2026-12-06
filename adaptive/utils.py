@@ -187,23 +187,15 @@ class SequentialExecutor(concurrent.Executor):
     This executor is mainly for testing.
     """
 
-    if TYPE_CHECKING:
-
-        def submit(
-            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
-        ) -> concurrent.Future[T]: ...
-
-    else:
-
-        def submit(
-            self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
-        ) -> concurrent.Future[T]:
-            fut: concurrent.Future[T] = concurrent.Future()
-            try:
-                fut.set_result(fn(*args, **kwargs))
-            except Exception as e:
-                fut.set_exception(e)
-            return fut
+    def submit(  # type: ignore[override]
+        self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+    ) -> concurrent.Future[T]:
+        fut: concurrent.Future[T] = concurrent.Future()
+        try:
+            fut.set_result(fn(*args, **kwargs))
+        except Exception as e:
+            fut.set_exception(e)
+        return fut
 
     def map(
         self,
@@ -230,21 +222,21 @@ def daskify(
     from dask import delayed
 
     def _daskify(func: Callable[P, T]) -> Callable[P, Awaitable[T]]:
-        if cache:
-            setattr(func, "cache", {})  # noqa: B010
+        futures: dict[str, Awaitable[T]] | None = {} if cache else None
+        if futures is not None:
+            vars(func)["cache"] = futures
 
         delayed_func = delayed(func)
 
         @wraps(func)
         async def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
-            if cache:
+            if futures is not None:
                 key = _cache_key(args, kwargs)
-                cached: dict[str, Awaitable[T]] = getattr(func, "cache")  # noqa: B009
-                future = cached.get(key)
+                future = futures.get(key)
 
                 if future is None:
                     future = client.compute(delayed_func(*args, **kwargs))
-                    getattr(func, "cache")[key] = future  # noqa: B009
+                    futures[key] = future
             else:
                 future = client.compute(delayed_func(*args, **kwargs))
 

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, assert_type
+from typing import Any, assert_type, get_type_hints
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import ConvexHull
 
+import adaptive
 from adaptive import (
+    AsyncRunner,
     AverageLearner,
     AverageLearner1D,
     BalancingLearner,
@@ -20,8 +23,13 @@ from adaptive import (
     Learner2D,
     LearnerND,
     SequenceLearner,
+    live_plot,
 )
+from adaptive.learner import triangulation_backend
 from adaptive.learner.base_learner import uses_nth_neighbors
+from adaptive.learner.learner2D import triangle_loss as triangle_volume_loss
+from adaptive.learner.learnerND import std_loss
+from adaptive.utils import SequentialExecutor
 
 
 async def evaluate(x: float) -> float:
@@ -141,6 +149,75 @@ def check_synchronous_round_trips() -> None:
     balancing = BalancingLearner([Learner1D(square, bounds)])
     for indexed_x in balancing.ask(3)[0]:
         balancing.tell(indexed_x, balancing.function(indexed_x))
+
+
+def sphere(point: tuple[float, float, float]) -> float:
+    x, y, z = point
+    return x**2 + y**2 + z**2
+
+
+def check_numpy_scalar_inputs() -> None:
+    axis = (np.int64(0), np.float32(1))
+    learner = Learner1D(square, axis)
+    AverageLearner1D(sample_point, axis)
+    IntegratorLearner(square, axis, tol=0.01)
+    LearnerND(sphere, [axis] * 3)
+    balancing = BalancingLearner([learner])
+    balancing.tell((np.int64(0), 0.5), 0.25)
+
+
+def check_plotter(runner: AsyncRunner[Learner1D]) -> None:
+    live_plot(runner, plotter=lambda learner: learner.plot())
+    runner.live_plot(plotter=lambda learner: learner.plot())
+
+
+def check_triangulation_type(tri: triangulation_backend.Triangulation) -> None:
+    assert tri.simplices
+
+
+def check_backend() -> None:
+    points = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]
+    check_triangulation_type(triangulation_backend.Triangulation(points))
+
+
+def check_rust_backend() -> None:
+    from adaptive_triangulation import Triangulation as RustTriangulation
+
+    rust_class: type[RustTriangulation] = (
+        triangulation_backend.resolve_triangulation_class(RustTriangulation)
+    )
+    assert rust_class is RustTriangulation
+    learner = LearnerND(
+        sphere, [(0.0, 1.0)] * 3, triangulation_backend=RustTriangulation
+    )
+    for point in learner.ask(8)[0]:
+        learner.tell(point, learner.function(point))
+    tri: object = learner.tri
+    assert isinstance(tri, RustTriangulation)
+
+
+def identity(x: int) -> int:
+    return x
+
+
+def legacy_real_alias() -> object:
+    return adaptive.types.Real
+
+
+def check_dataframe_annotations() -> None:
+    assert get_type_hints(BalancingLearner.to_dataframe)
+
+
+def check_keyword_submit_and_loss() -> None:
+    assert_type(SequentialExecutor().submit(fn=identity, x=7).result(), int)
+    points = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]
+    assert_type(std_loss(points, [1.0, 2.0, 3.0], 1.0), NDArray[Any])
+    LearnerND(sum, [(0.0, 1.0)] * 2, loss_per_simplex=std_loss)
+
+    learner = Learner2D(sum, [(0.0, 1.0)] * 2, loss_per_triangle=triangle_volume_loss)
+    for point in learner.ask(4)[0]:
+        learner.tell(point, learner.function(point))
+    assert_type(learner.loss(), float)
 
 
 class ExternalLearner(BaseLearner):

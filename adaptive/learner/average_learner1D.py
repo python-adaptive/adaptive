@@ -12,11 +12,9 @@ import numpy as np
 import scipy.stats
 from numpy.typing import NDArray
 
+from adaptive.learner._sorted_types import ItemSortedDict, SortedDict
 from adaptive.learner.learner1D import (
-    Interval,
-    ItemSortedDict,
     Learner1D,
-    SortedDict,
     _Bounds,
     _get_intervals,
     _IntervalLossCallback,
@@ -318,8 +316,16 @@ class AverageLearner1D(Learner1D):
         n_existing = self._number_samples.get(x, 0)
         points = [(seed + n_existing, x) for seed in range(n)]
         xl, xr = self.neighbors_combined[x]
-        loss_left = self.losses_combined.get(cast(Interval, (xl, x)), float("inf"))
-        loss_right = self.losses_combined.get(cast(Interval, (x, xr)), float("inf"))
+        loss_left = (
+            float("inf")
+            if xl is None
+            else self.losses_combined.get((xl, x), float("inf"))
+        )
+        loss_right = (
+            float("inf")
+            if xr is None
+            else self.losses_combined.get((x, xr), float("inf"))
+        )
         loss = (loss_left + loss_right) / 2
         if math.isinf(loss):
             loss_improvement = float("inf")
@@ -386,7 +392,8 @@ class AverageLearner1D(Learner1D):
                 self.rescaled_error[x_left] = self.error[x_left] / norm
 
         if x_right is None:
-            d_right = dists[cast(float, x_left)]
+            assert x_left is not None
+            d_right = dists[x_left]
         else:
             d_right = dists[x]
             if x_right in self.rescaled_error:
@@ -498,7 +505,7 @@ class AverageLearner1D(Learner1D):
             # 'x' happens to be in between two real points,
             # so we can interpolate the losses.
             # Combined neighbors exist when there are real neighbors.
-            a, b = cast("Interval", (a, b))
+            assert a is not None and b is not None
             dx = x_right - x_left
             loss = self.losses[x_left, x_right]
             self.losses_combined[a, x] = (x - a) * loss / dx
@@ -530,11 +537,7 @@ class AverageLearner1D(Learner1D):
                 "x value out of bounds, remove x or enlarge the bounds of the learner"
             )
 
-        # Create a mapping of points to a list of samples
-        # We only assign to this inner defaultdict; the factory is not used.
-        mapping: defaultdict[float, dict[int, float]] = defaultdict(
-            lambda: cast("dict[int, float]", defaultdict(dict))
-        )
+        mapping: defaultdict[float, dict[int, float]] = defaultdict(dict)
         for (seed, x), y in zip(xs, ys):
             mapping[x][seed] = y
 

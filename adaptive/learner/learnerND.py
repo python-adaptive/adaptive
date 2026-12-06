@@ -26,6 +26,7 @@ from sortedcontainers import SortedKeyList
 
 from adaptive.learner.base_learner import (
     BaseLearner,
+    _Bound,
     uses_nth_neighbors,
 )
 from adaptive.learner.triangulation import (
@@ -75,16 +76,16 @@ except ModuleNotFoundError:
 _Array: TypeAlias = npt.NDArray[Any]
 _Value: TypeAlias = float | Sequence[float] | _Array
 _Values: TypeAlias = Sequence[_Value] | _Array
-_Loss: TypeAlias = Callable[[_Array, _Array, float], SupportsFloat]
+_Loss: TypeAlias = Callable[[_Array, _Array, float], SupportsFloat | _Array]
 _NeighborLoss: TypeAlias = Callable[
     [_Array, _Array, float, list[_Array | None], list[_Value | None]], SupportsFloat
 ]
 # The user can specialize the simplex and neighbor types for their function.
 _SimplexLossCallback: TypeAlias = (
-    Callable[[Any, Any, float], SupportsFloat]
+    Callable[[Any, Any, float], SupportsFloat | _Array]
     | Callable[[Any, Any, float, Any, Any], SupportsFloat]
 )
-_Bounds: TypeAlias = Sequence[Sequence[float]] | _Array | scipy.spatial.ConvexHull
+_Bounds: TypeAlias = Sequence[Sequence[_Bound]] | _Array | scipy.spatial.ConvexHull
 _QueueItem: TypeAlias = tuple[float, _Simplex, _Simplex | None]
 _T = TypeVar("_T")
 
@@ -161,7 +162,7 @@ def uniform_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> f
     return volume(simplex)
 
 
-def std_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> float:
+def std_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> _Array:
     """
     Computes the loss of the simplex based on the standard deviation.
 
@@ -176,7 +177,7 @@ def std_loss(simplex: _PointsLike, values: _Values, value_scale: float) -> float
 
     Returns
     -------
-    loss : float
+    loss : numpy.ndarray
     """
 
     # NumPy accepts sequences of array rows at runtime, too.
@@ -428,12 +429,12 @@ class LearnerND(BaseLearner):
 
     def __init__(
         self,
-        func: Callable[[_Point], Any],
+        func: Callable[[Any], Any],
         bounds: _Bounds,
         loss_per_simplex: _SimplexLossCallback | None = None,
         *,
         anisotropic: bool = False,
-        triangulation_backend: str | _TriangulationClass = "auto",
+        triangulation_backend: str | type[Any] = "auto",
     ) -> None:
         self._triangulation_class = resolve_triangulation_class(triangulation_backend)
         self._vdim: int | None = None
@@ -679,6 +680,11 @@ class LearnerND(BaseLearner):
         self._update_losses(set(), self._tri.simplices)
         return self._tri
 
+    def _require_tri(self) -> TriangulationProtocol:
+        tri = self.tri
+        assert tri is not None
+        return tri
+
     @property
     def values(self) -> npt.NDArray[np.float64]:
         """Get the values from `data` as a numpy array."""
@@ -689,9 +695,7 @@ class LearnerND(BaseLearner):
         """Get the points from `data` as a numpy array."""
         return np.array(list(self.data.keys()), dtype=float)
 
-    def tell(
-        self, point: Iterable[float], value: _Value | None
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell(self, point: Iterable[float], value: _Value | None) -> None:
         point = tuple(point)
         if point in self.data:
             return  # we already know about the point
@@ -761,7 +765,7 @@ class LearnerND(BaseLearner):
 
     def _simplex_exists(self, simplex: Iterable[int]) -> bool:
         simplex = tuple(sorted(simplex))
-        return simplex in cast(TriangulationProtocol, self.tri).simplices
+        return simplex in self._require_tri().simplices
 
     def inside_bounds(self, point: _PointLike) -> bool | np.bool_:
         """Check whether a point is inside the bounds."""
@@ -773,7 +777,7 @@ class LearnerND(BaseLearner):
                 (mn - eps) <= p <= (mx + eps) for p, (mn, mx) in zip(point, self._bbox)
             )
 
-    def tell_pending(  # ty: ignore[lost-keyword-for-regular-parameter]
+    def tell_pending(
         self, point: Iterable[float], *, simplex: _Simplex | None = None
     ) -> None:
         point = tuple(point)
@@ -796,7 +800,7 @@ class LearnerND(BaseLearner):
     ) -> list[_Simplex]:
         """All simplices of the triangulation containing `point`, found from
         the `simplex` hint when given."""
-        tri = cast(TriangulationProtocol, self.tri)
+        tri = self._require_tri()
         if hasattr(tri, "simplices_containing"):
             # Rust backend: one call instead of a point_in_simplex loop.
             return cast(_BatchedTriangulation, tri).simplices_containing(
@@ -820,7 +824,7 @@ class LearnerND(BaseLearner):
         """Insert `point` into the subtriangulation of `simplex`, which must
         contain the point."""
         if simplex not in self._subtriangulations:
-            vertices = cast(TriangulationProtocol, self.tri).get_vertices(simplex)
+            vertices = self._require_tri().get_vertices(simplex)
             self._subtriangulations[simplex] = self._triangulation_class(vertices)
 
         self._pending_to_simplex[point] = simplex
@@ -830,7 +834,7 @@ class LearnerND(BaseLearner):
         self, point: _Point, simplex: _Simplex
     ) -> tuple[_SimplexSet, _SimplexSet] | tuple[None, None]:
         # try to insert it
-        if not cast(TriangulationProtocol, self.tri).point_in_simplex(point, simplex):
+        if not self._require_tri().point_in_simplex(point, simplex):
             return None, None
         return self._add_pending_point_to_simplex(point, simplex)
 
@@ -839,7 +843,7 @@ class LearnerND(BaseLearner):
     ) -> None:
         loss = self._losses[simplex]
 
-        loss_density = loss / cast(TriangulationProtocol, self.tri).volume(simplex)
+        loss_density = loss / self._require_tri().volume(simplex)
         subtriangulation = self._subtriangulations[simplex]
         for subsimplex in new_subsimplices:
             subloss = subtriangulation.volume(subsimplex) * loss_density
@@ -891,14 +895,14 @@ class LearnerND(BaseLearner):
             loss, simplex, subsimplex = self._simplex_queue.pop(0)
             if (
                 subsimplex is None
-                and simplex in cast(TriangulationProtocol, self.tri).simplices
+                and simplex in self._require_tri().simplices
                 and simplex not in self._subtriangulations
             ):
                 return abs(loss), simplex, subsimplex
             if (
                 subsimplex is not None
                 and simplex in self._subtriangulations
-                and simplex in cast(TriangulationProtocol, self.tri).simplices
+                and simplex in self._require_tri().simplices
                 and subsimplex in self._subtriangulations[simplex].simplices
             ):
                 return abs(loss), simplex, subsimplex
@@ -959,7 +963,7 @@ class LearnerND(BaseLearner):
 
     def _compute_loss(self, simplex: _Simplex) -> float:
         # get the loss
-        tri = cast(TriangulationProtocol, self.tri)
+        tri = self._require_tri()
         vertices = tri.get_vertices(simplex)
         values = [self.data[tuple(v)] for v in vertices]
 
@@ -981,13 +985,13 @@ class LearnerND(BaseLearner):
         neighbors = tri.get_opposing_vertices(simplex)
 
         neighbor_vertices = tri.get_vertices(neighbors)
-        data = cast("Mapping[_Point | None, _Value]", self.data)
-        neighbor_values = [data.get(x, None) for x in neighbor_vertices]
-        neighbor_points = cast("list[_Point | _Array | None]", neighbor_vertices)
-
-        for i, point in enumerate(neighbor_points):
-            if point is not None:
-                neighbor_points[i] = point @ self._transform
+        neighbor_values = [
+            self.data.get(x) if x is not None else None for x in neighbor_vertices
+        ]
+        neighbor_points = [
+            point @ self._transform if point is not None else None
+            for point in neighbor_vertices
+        ]
 
         for i, value in enumerate(neighbor_values):
             if value is not None:
@@ -1002,7 +1006,7 @@ class LearnerND(BaseLearner):
                 scaled_vertices,
                 scaled_values,
                 self._output_multiplier,
-                cast("list[_Array | None]", neighbor_points),
+                neighbor_points,
                 neighbor_values,
             )
         )
@@ -1039,7 +1043,7 @@ class LearnerND(BaseLearner):
 
         if self.nth_neighbors:
             points_of_added_simplices = set.union(*[set(s) for s in to_add])
-            tri = cast(TriangulationProtocol, self.tri)
+            tri = self._require_tri()
             neighbors = (
                 tri.get_simplices_attached_to_points(points_of_added_simplices) - to_add
             )
@@ -1081,7 +1085,8 @@ class LearnerND(BaseLearner):
     @property
     def _scale(self) -> float:
         # get the output scale
-        return cast(float, self._max_value) - cast(float, self._min_value)
+        assert self._max_value is not None and self._min_value is not None
+        return self._max_value - self._min_value
 
     def _update_range(self, new_output: _Value) -> bool:
         if self._min_value is None or self._max_value is None:
@@ -1110,10 +1115,11 @@ class LearnerND(BaseLearner):
 
         self._output_multiplier = scale_multiplier
 
+        assert self._old_scale is not None
         if self._old_scale == 0:
             scale_factor = math.inf if self._scale > 0 else 1
         else:
-            scale_factor = self._scale / cast(float, self._old_scale)
+            scale_factor = self._scale / self._old_scale
         if scale_factor > self._recompute_losses_factor:
             self._old_scale = self._scale
             self._recompute_all_losses()
@@ -1164,7 +1170,7 @@ class LearnerND(BaseLearner):
                 # Calculate how many grid points are needed.
                 # factor from A=√3/4 * a² (equilateral triangle)
                 scale_factor = np.prod(np.diag(self._transform))
-                tri = cast(TriangulationProtocol, self.tri)
+                tri = self._require_tri()
                 a_sq = np.sqrt(np.min(tri.volumes()) * scale_factor)
                 n = max(10, int(0.658 / a_sq))
 
@@ -1176,7 +1182,7 @@ class LearnerND(BaseLearner):
             im = hv.Image(np.rot90(z), bounds=lbrt)
 
             if tri_alpha:
-                tri = cast(TriangulationProtocol, self.tri)
+                tri = self._require_tri()
                 points = np.array([tri.get_vertices(s) for s in tri.simplices])
                 points = np.pad(
                     points[:, [0, 1, 2, 0], :],
@@ -1241,7 +1247,7 @@ class LearnerND(BaseLearner):
                 # Calculate how many grid points are needed.
                 # factor from A=√3/4 * a² (equilateral triangle)
                 scale_factor = np.prod(np.diag(self._transform))
-                tri = cast(TriangulationProtocol, self.tri)
+                tri = self._require_tri()
                 a_sq = np.sqrt(np.min(tri.volumes()) * scale_factor)
                 n = max(10, int(0.658 / a_sq))
 
@@ -1294,7 +1300,7 @@ class LearnerND(BaseLearner):
 
         plots = []
 
-        tri = cast(TriangulationProtocol, self.tri)
+        tri = self._require_tri()
         vertices = tri.vertices
         if with_triangulation:
             Xe: list[float | None] = []
@@ -1379,7 +1385,7 @@ class LearnerND(BaseLearner):
 
         vertices: list[_Array] = []  # index -> (x,y,z)
         faces_or_lines: list[list[int]] = []  # indices of the corner points
-        tri = cast(TriangulationProtocol, self.tri)
+        tri = self._require_tri()
         data = cast("Mapping[_Point, float]", self.data)  # scalar output checked above
 
         @functools.lru_cache
@@ -1566,8 +1572,6 @@ class LearnerND(BaseLearner):
     def _get_data(self) -> dict[str, Any]:
         return deepcopy(self.__dict__)
 
-    def _set_data(
-        self, state: Mapping[str, Any]
-    ) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
+    def _set_data(self, state: Mapping[str, Any]) -> None:
         for k, v in state.items():
             setattr(self, k, v)
