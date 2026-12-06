@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from math import sqrt
+from typing import Any
 
 import cloudpickle
 import numpy as np
@@ -50,7 +51,7 @@ class AverageLearner(BaseLearner):
 
     def __init__(
         self,
-        function: Callable[[int], float],
+        function: Callable[[int], Any],
         atol: float | None = None,
         rtol: float | None = None,
         min_npoints: int = 2,
@@ -176,15 +177,19 @@ class AverageLearner(BaseLearner):
                 self.tell_pending(p)
         return points, loss_improvements
 
-    def tell(self, n: int, value: float) -> None:
+    def tell(
+        self, n: int | np.integer, value: float | np.floating | np.integer
+    ) -> None:
         if n in self.data:
             # The point has already been added before.
             return
 
         self.data[n] = value
         self.pending_points.discard(n)
-        self.sum_f += value
-        self.sum_f_sq += value**2
+        # Keep NumPy's scalar promotion without coercing the sample.
+        sample: Any = value
+        self.sum_f += sample
+        self.sum_f_sq += sample**2
         self.npoints += 1
 
     def tell_pending(self, n: int) -> None:

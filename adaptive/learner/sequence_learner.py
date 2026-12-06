@@ -5,6 +5,7 @@ from copy import copy
 from typing import Any, TypeAlias
 
 import cloudpickle
+import numpy as np
 from sortedcontainers import SortedDict, SortedSet
 
 from adaptive.learner.base_learner import BaseLearner, DataFrame
@@ -80,7 +81,7 @@ class SequenceLearner(BaseLearner):
     def __init__(
         self,
         function: Callable[[Any], Any],
-        sequence: Sequence[Any],
+        sequence: Sequence[Any] | np.ndarray,
     ):
         self._original_function = function
         self.function = _IgnoreFirstArgument(function)

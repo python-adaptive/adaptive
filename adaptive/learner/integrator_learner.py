@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from math import sqrt
 from operator import attrgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import cloudpickle
 import numpy as np
@@ -341,7 +341,12 @@ class _Interval:
 
 
 class IntegratorLearner(BaseLearner):
-    def __init__(self, function: Callable, bounds: tuple[int, int], tol: float) -> None:
+    def __init__(
+        self,
+        function: Callable[[float], Any],
+        bounds: Sequence[float | np.floating | np.integer] | np.ndarray,
+        tol: float,
+    ) -> None:
         """
         Parameters
         ----------
