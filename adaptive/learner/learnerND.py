@@ -1130,6 +1130,14 @@ class LearnerND(BaseLearner):
 
     @cache_latest
     def loss(self, real: bool = True) -> float:
+        # As in Learner1D, real loss checks bounds_are_done so a parallel
+        # runner's loss goal cannot stop it while bound points are pending.
+        # Expected loss checks _bounds_available so pending bounds don't force
+        # it to be infinite once a triangulation exists.
+        if real and not self.bounds_are_done:
+            return float("inf")
+        if not real and self._bounds_available:
+            return float("inf")
         # XXX: compute pending loss if real == False
         losses = self._losses if self.tri is not None else {}
         return max(losses.values()) if losses else float("inf")
