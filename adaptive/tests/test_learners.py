@@ -540,9 +540,7 @@ def test_learner_performance_is_invariant_under_scaling(
     yscale = 1000 * random.random()
 
     l_kwargs = dict(learner_kwargs)
-    bounds = xscale * np.array(l_kwargs["bounds"])
-    bounds = tuple((bounds).tolist())  # to satisfy typeguard tests
-    l_kwargs["bounds"] = bounds
+    l_kwargs["bounds"] = xscale * np.array(l_kwargs["bounds"])
 
     def scale_x(x):
         if isinstance(learner, AverageLearner1D):

@@ -12,3 +12,13 @@ def test_remove_unfinished_invalidates_pending_loss() -> None:
 
     assert not learner.pending_points
     assert learner.loss(real=False) == learner.loss(real=True)
+
+
+def test_loss_accepts_list():
+    def loss(ip):
+        return [1.0] * len(ip.tri.simplices)
+
+    learner = Learner2D(sum, bounds=[(0, 1), (0, 1)], loss_per_triangle=loss)
+    for point in learner.ask(4)[0]:
+        learner.tell(point, sum(point))
+    assert learner.loss() == 1.0
