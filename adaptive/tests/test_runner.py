@@ -1,10 +1,16 @@
+import asyncio
 import platform
 import sys
+import threading
 import time
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+import adaptive.runner
 from adaptive.learner import (
     BalancingLearner,
     DataSaver,
@@ -71,6 +77,113 @@ def test_aync_def_function():
     learner = Learner1D(f, (-1, 1))
     runner = AsyncRunner(learner, npoints_goal=10)
     runner.block_until_done()
+
+
+@pytest.mark.parametrize("runner_type", [BlockingRunner, AsyncRunner])
+def test_points_running_at_the_goal_are_told(runner_type):
+    # The upper bound is still being computed when the goal is reached. A
+    # running point cannot be cancelled, so the runner waits for it and tells
+    # the learner instead of dropping the result (#319).
+    calls = []
+
+    def f(x):
+        calls.append(x)
+        time.sleep(0.5 if x == 1 else 0.01)
+        return x
+
+    learner = Learner1D(f, (-1, 1))
+    with ThreadPoolExecutor(4) as executor:
+        runner = runner_type(learner, npoints_goal=10, executor=executor)
+        if isinstance(runner, AsyncRunner):
+            runner.block_until_done()
+
+    assert 1 in learner.data
+    assert set(calls) == set(learner.data)
+    assert not learner.pending_points
+
+
+def test_cancel_does_not_wait_for_running_points():
+    # Only a goal waits for the points being computed: cancel() stops at once.
+    release = threading.Event()
+    finished = threading.Event()
+
+    def f(x):
+        if x == 1:
+            runner.ioloop.call_soon_threadsafe(runner.cancel)
+            release.wait(timeout=5)
+            finished.set()
+        return x
+
+    with ThreadPoolExecutor(2) as executor:
+        learner = Learner1D(f, (-1, 1))
+        runner = AsyncRunner(learner, goal=lambda _: False, executor=executor)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                runner.block_until_done()
+            assert runner.status() == "cancelled"
+            assert not finished.is_set()
+        finally:
+            release.set()
+
+
+@contextmanager
+def _goal_drain_runner(*, fail_second=False):
+    all_started = threading.Barrier(3)
+    release_second = threading.Event()
+    release = threading.Event()
+    straggler_finished = threading.Event()
+
+    def f(x):
+        all_started.wait(timeout=5)
+        if x == 2:
+            assert release_second.wait(timeout=5)
+            if fail_second:
+                raise ValueError("boom")
+        elif x == 3:
+            release.wait(timeout=5)
+            straggler_finished.set()
+        return x
+
+    class NotifyingLearner(Learner1D):
+        def tell(self, x, y):
+            super().tell(x, y)
+            if x == 1:
+                # Point 2 can finish only after point 1 satisfies the goal.
+                release_second.set()
+            elif x == 2:
+                second_told.set_result(None)
+
+    with ThreadPoolExecutor(3) as executor:
+        learner = NotifyingLearner(f, (1, 3))
+        runner = AsyncRunner(learner, npoints_goal=1, executor=executor)
+        second_told = runner.ioloop.create_future()
+        try:
+            yield runner, second_told, straggler_finished
+        finally:
+            release_second.set()
+            release.set()
+
+
+def test_cancel_during_goal_drain_preserves_finished_points():
+    with _goal_drain_runner() as (runner, second_told, straggler_finished):
+        second_told.add_done_callback(lambda _: runner.cancel())
+        with pytest.raises(asyncio.CancelledError):
+            runner.block_until_done()
+        assert runner.status() == "cancelled"
+        assert set(runner.learner.data) == {1, 2}
+        assert not runner.learner.pending_points
+        assert not straggler_finished.is_set()
+
+
+def test_error_during_goal_drain_fails_immediately():
+    with _goal_drain_runner(fail_second=True) as (runner, _, straggler_finished):
+        with pytest.raises(RuntimeError) as exc_info:
+            runner.block_until_done()
+        cause = exc_info.value.__cause__
+        assert isinstance(cause, ValueError)
+        assert str(cause) == "boom"
+        assert runner.status() == "failed"
+        assert not straggler_finished.is_set()
 
 
 # --- Test with different executors
@@ -263,3 +376,84 @@ def test_simple_points_per_ask():
     finally:
         # Restore original method
         Learner1D.ask = original_ask
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [[(0, 4)], [(0, 4), (0.3, 1)], [(0, 1), (0.3, 4)]],
+    ids=["constant", "scale-down", "scale-up"],
+)
+def test_overhead_with_a_changing_number_of_workers(monkeypatch, schedule):
+    # The executor's workers change during the run, as with an adaptively
+    # scaling cluster (#187). Dividing each evaluation by the number of workers
+    # when it finished made the overhead negative after a scale-down.
+    start = time.time()
+
+    def ncores(executor):
+        elapsed = time.time() - start
+        return [n for since, n in schedule if elapsed >= since][-1]
+
+    monkeypatch.setattr(adaptive.runner, "_get_ncores", ncores)
+
+    def f(x):
+        time.sleep(0.05)
+        return x
+
+    with ThreadPoolExecutor(4) as executor:
+        runner = BlockingRunner(
+            Learner1D(f, (-1, 1)), duration_goal=0.6, executor=executor
+        )
+    assert 0 <= runner.overhead() < 50
+
+
+class _ManualExecutor(Executor):
+    """Hands out futures that the test completes itself."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        return Future()
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    [
+        # Two workers throughout, idle for 0.5 s between the two rounds:
+        # 5 worker-seconds offered, 4 used. Same as before the change.
+        ([(0, "fill", 2), (1, "finish", 2), (1.5, "fill", 2), (2.5, "finish", 2)], 20),
+        # Four workers, down to one while the four points are still pending,
+        # which then finish in two batches; the pending points count as long
+        # as there are more of them than workers. 10 offered, 9 used.
+        (
+            [(0, "fill", 4), (1, "fill", 1), (2, "finish", 2), (2.5, "finish", 2)]
+            + [(3.5, "idle", 0)],
+            10,
+        ),
+        # One worker, up to three after an idle second: 5 offered, 4 used.
+        ([(0, "fill", 1), (1, "finish", 1), (2, "fill", 3), (3, "finish", 3)], 20),
+    ],
+    ids=["constant", "scale-down", "scale-up"],
+)
+def test_overhead_is_the_share_of_unused_worker_time(monkeypatch, steps, expected):
+    clock = SimpleNamespace(now=0.0)
+    workers = SimpleNamespace(n=1)
+    monkeypatch.setattr(
+        adaptive.runner, "time", SimpleNamespace(time=lambda: clock.now)
+    )
+    monkeypatch.setattr(adaptive.runner, "_get_ncores", lambda executor: workers.n)
+
+    # A goal that is met at once, so that the test drives the runner itself.
+    runner = BlockingRunner(
+        Learner1D(lambda x: x, (-1, 1)), goal=lambda _: True, executor=_ManualExecutor()
+    )
+    runner.end_time = None
+    pending = []
+    for now, action, n in steps:
+        clock.now = now
+        if action == "fill":  # the executor has n workers, the runner fills them
+            workers.n = n
+            pending += [fut for fut in runner._get_futures() if fut not in pending]
+        elif action == "finish":  # the n oldest points finish
+            done, pending = pending[:n], pending[n:]
+            for fut in done:
+                fut.set_result(0.0)
+            runner._process_futures(set(done))
+    assert runner.overhead() == pytest.approx(expected)
