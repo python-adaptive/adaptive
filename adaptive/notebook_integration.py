@@ -5,14 +5,42 @@ import datetime
 import importlib
 import random
 import warnings
+from collections.abc import Hashable
 from contextlib import suppress
+from types import ModuleType
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
+    from typing import Protocol
+
+    import holoviews
+    import ipywidgets
+
+    from adaptive.learner.base_learner import LearnerType
+    from adaptive.runner import AsyncRunner
+
+    # IPython supplies this as a builtin; it is absent outside IPython.
+    get_ipython: Callable[[], object]
+
+    class _Plottable(Protocol):
+        def plot(self) -> holoviews.Element: ...
+
+    class _HasSamples(Protocol):
+        @property
+        def nsamples(self) -> int: ...
+
+    class _HasLossCache(Protocol):
+        @property
+        def _cache(self) -> Mapping[str, float]: ...
+
 
 _holoviews_enabled = False
 _ipywidgets_enabled = False
 _plotly_enabled = False
 
 
-def notebook_extension(*, _inline_js=True):
+def notebook_extension(*, _inline_js: bool = True) -> None:
     """Enable ipywidgets, holoviews, and asyncio notebook integration."""
     if not in_ipynb():
         raise RuntimeError(
@@ -50,7 +78,7 @@ def notebook_extension(*, _inline_js=True):
         )
 
 
-def ensure_holoviews():
+def ensure_holoviews() -> ModuleType:
     try:
         return importlib.import_module("holoviews")
     except ModuleNotFoundError:
@@ -59,7 +87,7 @@ def ensure_holoviews():
         ) from None
 
 
-def ensure_plotly():
+def ensure_plotly() -> ModuleType:
     global _plotly_enabled
     try:
         import plotly
@@ -80,17 +108,24 @@ def ensure_plotly():
 def in_ipynb() -> bool:
     try:
         # If we are running in IPython, then `get_ipython()` is always a global
-        return get_ipython().__class__.__name__ == "ZMQInteractiveShell"  # type: ignore[name-defined]
+        return get_ipython().__class__.__name__ == "ZMQInteractiveShell"
     except NameError:
         return False
 
 
 # Fancy displays in the Jupyter notebook
 
-active_plotting_tasks: dict[str, asyncio.Task] = {}
+active_plotting_tasks: dict[Hashable, asyncio.Task[None]] = {}
 
 
-def live_plot(runner, *, plotter=None, update_interval=2, name=None, normalize=True):
+def live_plot(
+    runner: AsyncRunner[LearnerType],
+    *,
+    plotter: Callable[[LearnerType], holoviews.Element] | None = None,
+    update_interval: float = 2,
+    name: Hashable = None,
+    normalize: bool = True,
+) -> holoviews.DynamicMap:
     """Live plotting of the learner's data.
 
     Parameters
@@ -101,7 +136,7 @@ def live_plot(runner, *, plotter=None, update_interval=2, name=None, normalize=T
         holoviews object. By default ``learner.plot()`` will be called.
     update_interval : int
         Number of second between the updates of the plot.
-    name : hasable
+    name : hashable
         Name for the `live_plot` task in `adaptive.active_plotting_tasks`.
         By default the name is None and if another task with the same name
         already exists that other `live_plot` is canceled.
@@ -125,10 +160,10 @@ def live_plot(runner, *, plotter=None, update_interval=2, name=None, normalize=T
     if name in active_plotting_tasks:
         active_plotting_tasks[name].cancel()
 
-    def plot_generator():
+    def plot_generator() -> Iterator[holoviews.Element]:
         while True:
             if not plotter:
-                yield runner.learner.plot()
+                yield cast("_Plottable", runner.learner).plot()
             else:
                 yield plotter(runner.learner)
 
@@ -148,7 +183,7 @@ def live_plot(runner, *, plotter=None, update_interval=2, name=None, normalize=T
     # Could have used dm.periodic in the following, but this would either spin
     # off a thread (and learner is not threadsafe) or block the kernel.
 
-    async def updater():
+    async def updater() -> None:
         event = lambda: hv.streams.Stream.trigger(  # noqa: E731
             dm.streams
         )  # XXX: used to be dm.event()
@@ -163,7 +198,7 @@ def live_plot(runner, *, plotter=None, update_interval=2, name=None, normalize=T
                 active_plotting_tasks.pop(name, None)
             cancel_button.layout.display = "none"  # remove cancel button
 
-    def cancel(_):
+    def cancel(_: object) -> None:
         with suppress(KeyError):
             active_plotting_tasks[name].cancel()
 
@@ -174,7 +209,7 @@ def live_plot(runner, *, plotter=None, update_interval=2, name=None, normalize=T
     return dm
 
 
-def should_update(status):
+def should_update(status: ipywidgets.HTML) -> bool:
     try:
         # Get the length of the write buffer size
         buffer_size = len(status.comm.kernel.iopub_thread._events)
@@ -192,7 +227,9 @@ def should_update(status):
         return True
 
 
-def live_info(runner, *, update_interval=0.5):
+def live_info(
+    runner: AsyncRunner[LearnerType], *, update_interval: float = 0.5
+) -> None:
     """Display live information about the runner.
 
     Returns an interactive ipywidget that can be
@@ -213,7 +250,7 @@ def live_info(runner, *, update_interval=0.5):
     )
     cancel.on_click(lambda _: runner.cancel())
 
-    async def update():
+    async def update() -> None:
         while not runner.task.done():
             await asyncio.sleep(update_interval)
 
@@ -230,7 +267,7 @@ def live_info(runner, *, update_interval=0.5):
     display(ipywidgets.VBox((status, cancel)))
 
 
-def _table_row(i, key, value):
+def _table_row(i: int, key: str, value: object) -> str:
     """Style the rows of a table. Based on the default Jupyterlab table style."""
     style = "text-align: right; padding: 0.5em 0.5em; line-height: 1.0;"
     if i % 2 == 1:
@@ -238,7 +275,7 @@ def _table_row(i, key, value):
     return f'<tr><th style="{style}">{key}</th><th style="{style}">{value}</th></tr>'
 
 
-def _info_html(runner):
+def _info_html(runner: AsyncRunner[LearnerType]) -> str:
     status = runner.status()
 
     color = {
@@ -252,7 +289,7 @@ def _info_html(runner):
     red_level = max(0, min(int(255 * overhead / 100), 255))
     overhead_color = f"#{red_level:02x}{255 - red_level:02x}{0:02x}"
 
-    info = [
+    info: list[tuple[str, str | int | datetime.timedelta]] = [
         ("status", f'<font color="{color}">{status}</font>'),
         ("elapsed time", datetime.timedelta(seconds=runner.elapsed_time())),
         ("overhead", f'<font color="{overhead_color}">{overhead:.2f}%</font>'),
@@ -262,10 +299,11 @@ def _info_html(runner):
         info.append(("# of points", runner.learner.npoints))
 
     with suppress(Exception):
-        info.append(("# of samples", runner.learner.nsamples))
+        info.append(("# of samples", cast("_HasSamples", runner.learner).nsamples))
 
     with suppress(Exception):
-        info.append(("latest loss", f"{runner.learner._cache['loss']:.3f}"))
+        cache = cast("_HasLossCache", runner.learner)._cache
+        info.append(("latest loss", f"{cache['loss']:.3f}"))
 
     table = "\n".join(_table_row(i, k, v) for i, (k, v) in enumerate(info))
 

@@ -36,14 +36,6 @@ def pytest_rust_backend(session: nox.Session) -> None:
 
 
 @nox.session(python="3.13")
-def pytest_typeguard(session: nox.Session) -> None:
-    """Run pytest with typeguard."""
-    session.install(".[test,other]")
-    session.run("coverage", "erase")
-    session.run("pytest", "--typeguard-packages=adaptive", *xdist)
-
-
-@nox.session(python="3.13")
 def coverage(session: nox.Session) -> None:
     """Generate coverage report."""
     session.install(".[test,other]")

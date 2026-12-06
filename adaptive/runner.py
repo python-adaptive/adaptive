@@ -9,25 +9,53 @@ import itertools
 import time
 import traceback
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from datetime import datetime, timedelta
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeAlias, cast
 
 import loky
 
 from adaptive import BalancingLearner, DataSaver, IntegratorLearner, SequenceLearner
-from adaptive.learner.base_learner import LearnerType
+from adaptive.learner.base_learner import BaseLearner, LearnerType
 from adaptive.notebook_integration import in_ipynb, live_info, live_plot
 from adaptive.utils import SequentialExecutor
 
 FutureTypes: TypeAlias = concurrent.Future | asyncio.Future
+_LogEntry: TypeAlias = tuple[Literal["tell"], Any, Any] | tuple[Literal["ask"], int]
 
 if TYPE_CHECKING:
-    import holoviews
+    from typing import Protocol
 
-    from ._types import ExecutorTypes
+    import distributed.cfexecutor
+    import holoviews
+    import ipyparallel.client.view
+    import mpi4py.futures
+
+    from adaptive.notebook_integration import _HasLossCache, _HasSamples
+
+    ExecutorTypes: TypeAlias = (
+        concurrent.ProcessPoolExecutor
+        | concurrent.ThreadPoolExecutor
+        | SequentialExecutor
+        | loky.reusable_executor._ReusablePoolExecutor
+        | distributed.Client
+        | distributed.cfexecutor.ClientExecutor
+        | mpi4py.futures.MPIPoolExecutor
+        | ipyparallel.Client
+        | ipyparallel.client.view.ViewExecutor
+    )
+
+    class _TimedFuture(Protocol):
+        start_time: float
+
+    class _HasMaxWorkers(Protocol):
+        _max_workers: int
+
+    class _HasLearners(Protocol):
+        @property
+        def learners(self) -> Iterable[BaseLearner]: ...
 
 
 with_ipyparallel = find_spec("ipyparallel") is not None
@@ -38,7 +66,8 @@ with_mpi4py = find_spec("mpi4py") is not None
 with suppress(ModuleNotFoundError):
     import uvloop
 
-    asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
+    # Preserve the existing uvloop integration on supported Python versions.
+    asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())  # ty: ignore[deprecated]
 
 
 # -- Runner definitions
@@ -54,7 +83,7 @@ with suppress(ModuleNotFoundError):
 _default_executor = loky.get_reusable_executor
 
 
-class BaseRunner(metaclass=abc.ABCMeta):
+class BaseRunner(Generic[LearnerType], metaclass=abc.ABCMeta):
     r"""Base class for runners that use `concurrent.futures.Executor`\'s.
 
     Parameters
@@ -144,7 +173,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
         retries: int = 0,
         raise_if_retries_exceeded: bool = True,
         allow_running_forever: bool = False,
-    ):
+    ) -> None:
         self.executor = _ensure_executor(executor)
         self.goal = _goal(
             learner,
@@ -167,12 +196,12 @@ class BaseRunner(metaclass=abc.ABCMeta):
         self.shutdown_executor = shutdown_executor
 
         self.learner = learner
-        self.log: list | None = [] if log else None
+        self.log: list[_LogEntry] | None = [] if log else None
 
         # Timing
         self.start_time = time.time()
         self.end_time: float | None = None
-        self._elapsed_function_time = 0
+        self._elapsed_function_time: float = 0
 
         # Error handling attributes
         self.retries = retries
@@ -181,8 +210,8 @@ class BaseRunner(metaclass=abc.ABCMeta):
         self._tracebacks: dict[int, str] = {}
 
         self._id_to_point: dict[int, Any] = {}
-        self._next_id: Callable[[], int] = functools.partial(  # type: ignore[assignment]
-            next, itertools.count()
+        self._next_id = cast(
+            "Callable[[], int]", functools.partial(next, itertools.count())
         )  # some unique id to be associated with each point
 
     def _get_max_tasks(self) -> int:
@@ -243,14 +272,14 @@ class BaseRunner(metaclass=abc.ABCMeta):
 
     def _process_futures(
         self,
-        done_futs: set[FutureTypes],
+        done_futs: Iterable[FutureTypes],
     ) -> None:
         for fut in done_futs:
             pid = self._pending_tasks.pop(fut)
             try:
                 y = fut.result()
                 # total execution time
-                t = time.time() - fut.start_time  # type: ignore[union-attr]
+                t = time.time() - cast("_TimedFuture", fut).start_time
             except Exception as e:
                 self._tracebacks[pid] = traceback.format_exc()
                 self._to_retry[pid] = self._to_retry.get(pid, 0) + 1
@@ -264,7 +293,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
                 self._tracebacks.pop(pid, None)
                 x = self._id_to_point.pop(pid)
                 if self.do_log:
-                    self.log.append(("tell", x, y))  # type: ignore[union-attr]
+                    cast("list[_LogEntry]", self.log).append(("tell", x, y))
                 self.learner.tell(x, y)
 
     def _get_futures(
@@ -276,7 +305,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
         n_new_tasks = max(0, self._get_max_tasks() - len(self._pending_tasks))
 
         if self.do_log:
-            self.log.append(("ask", n_new_tasks))  # type: ignore[union-attr]
+            cast("list[_LogEntry]", self.log).append(("ask", n_new_tasks))
 
         pids, _ = self._ask(n_new_tasks)
 
@@ -284,7 +313,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
             start_time = time.time()  # so we can measure execution time
             point = self._id_to_point[pid]
             fut = self._submit(point)
-            fut.start_time = start_time
+            cast("_TimedFuture", fut).start_time = start_time
             self._pending_tasks[fut] = pid
 
         # Collect and results and add them to the learner
@@ -317,7 +346,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
         return set(self._tracebacks) - set(self._to_retry)
 
     @abc.abstractmethod
-    def elapsed_time(self):
+    def elapsed_time(self) -> float:
         """Return the total time elapsed since the runner
         was started.
 
@@ -325,15 +354,15 @@ class BaseRunner(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def _submit(self, x):
+    def _submit(self, x: Any) -> FutureTypes:
         """Is called in `_get_futures`."""
 
     @property
-    def tracebacks(self) -> list[tuple[int, str]]:
+    def tracebacks(self) -> list[tuple[Any, str]]:
         return [(self._id_to_point[pid], tb) for pid, tb in self._tracebacks.items()]
 
     @property
-    def to_retry(self) -> list[tuple[int, int]]:
+    def to_retry(self) -> list[tuple[Any, int]]:
         return [(self._id_to_point[pid], n) for pid, n in self._to_retry.items()]
 
     @property
@@ -343,7 +372,7 @@ class BaseRunner(metaclass=abc.ABCMeta):
         ]
 
 
-class BlockingRunner(BaseRunner):
+class BlockingRunner(BaseRunner[LearnerType]):
     """Run a learner synchronously in an executor.
 
     Parameters
@@ -454,7 +483,7 @@ class BlockingRunner(BaseRunner):
         )
         self._run()
 
-    def _submit(self, x: tuple[float, ...] | float | int) -> FutureTypes:
+    def _submit(self, x: Any) -> concurrent.Future[Any]:
         return self.executor.submit(self.learner.function, x)
 
     def _run(self) -> None:
@@ -465,13 +494,14 @@ class BlockingRunner(BaseRunner):
 
         try:
             while not self.goal(self.learner):
-                futures = self._get_futures()
-                done, _ = concurrent.wait(futures, return_when=first_completed)  # type: ignore[arg-type]
-                self._process_futures(done)  # type: ignore[arg-type]
+                # BlockingRunner._submit produces only concurrent futures.
+                futures = cast("list[concurrent.Future[Any]]", self._get_futures())
+                done, _ = concurrent.wait(futures, return_when=first_completed)
+                self._process_futures(done)
         finally:
-            remaining = self._remove_unfinished()
+            remaining = cast("list[concurrent.Future[Any]]", self._remove_unfinished())
             if remaining:
-                concurrent.wait(remaining)  # type: ignore[arg-type]
+                concurrent.wait(remaining)
                 # Some futures get their result set, despite being cancelled.
                 # see https://github.com/python-adaptive/adaptive/issues/319
                 with_result = {f for f in remaining if not f.cancelled() and f.done()}
@@ -488,7 +518,7 @@ class BlockingRunner(BaseRunner):
         return self.end_time - self.start_time
 
 
-class AsyncRunner(BaseRunner):
+class AsyncRunner(BaseRunner[LearnerType]):
     r"""Run a learner asynchronously in an executor using `asyncio`.
 
     Parameters
@@ -591,7 +621,7 @@ class AsyncRunner(BaseRunner):
         ntasks: int | None = None,
         log: bool = False,
         shutdown_executor: bool = False,
-        ioloop=None,
+        ioloop: asyncio.AbstractEventLoop | None = None,
         retries: int = 0,
         raise_if_retries_exceeded: bool = True,
     ) -> None:
@@ -624,7 +654,7 @@ class AsyncRunner(BaseRunner):
             self.executor.shutdown()  # Make sure we don't shoot ourselves later
 
         self.task = self.ioloop.create_task(self._run())
-        self.saving_task: asyncio.Task | None = None
+        self.saving_task: asyncio.Task[None] | None = None
         if in_ipynb() and not self.ioloop.is_running():
             warnings.warn(
                 "The runner has been scheduled, but the asyncio "
@@ -634,7 +664,7 @@ class AsyncRunner(BaseRunner):
                 stacklevel=2,
             )
 
-    def _submit(self, x: Any) -> asyncio.Task | asyncio.Future:
+    def _submit(self, x: Any) -> asyncio.Future[Any]:
         ioloop = self.ioloop
         if inspect.iscoroutinefunction(self.learner.function):
             return ioloop.create_task(self.learner.function(x))
@@ -690,7 +720,7 @@ class AsyncRunner(BaseRunner):
             holoviews object. By default ``learner.plot()`` will be called.
         update_interval : int
             Number of second between the updates of the plot.
-        name : hasable
+        name : hashable
             Name for the `live_plot` task in `adaptive.active_plotting_tasks`.
             By default the name is None and if another task with the same name
             already exists that other `live_plot` is canceled.
@@ -720,7 +750,7 @@ class AsyncRunner(BaseRunner):
 
     def live_info_terminal(
         self, *, update_interval: float = 0.5, overwrite_previous: bool = True
-    ) -> asyncio.Task:
+    ) -> asyncio.Task[None]:
         """
         Display live information about the runner in the terminal.
 
@@ -754,7 +784,7 @@ class AsyncRunner(BaseRunner):
         position. It might not work as expected on all terminal emulators.
         """
 
-        async def _update(runner: AsyncRunner) -> None:
+        async def _update(runner: AsyncRunner[LearnerType]) -> None:
             try:
                 while not runner.task.done():
                     if overwrite_previous:
@@ -776,13 +806,14 @@ class AsyncRunner(BaseRunner):
 
         try:
             while not self.goal(self.learner):
-                futures = self._get_futures()
-                done, _ = await asyncio.wait(futures, return_when=first_completed)  # type: ignore[arg-type,type-var]
+                # AsyncRunner._submit produces only asyncio futures.
+                futures = cast("list[asyncio.Future[Any]]", self._get_futures())
+                done, _ = await asyncio.wait(futures, return_when=first_completed)
                 self._process_futures(done)
         finally:
-            remaining = self._remove_unfinished()
+            remaining = cast("list[asyncio.Future[Any]]", self._remove_unfinished())
             if remaining:
-                await asyncio.wait(remaining)  # type: ignore[type-var]
+                await asyncio.wait(remaining)
             self._cleanup()
 
     def elapsed_time(self) -> float:
@@ -803,7 +834,7 @@ class AsyncRunner(BaseRunner):
         save_kwargs: dict[str, Any] | None = None,
         interval: int = 30,
         method: Callable[[LearnerType], None] | None = None,
-    ):
+    ) -> asyncio.Task[None]:
         """Periodically save the learner's data.
 
         Parameters
@@ -827,15 +858,16 @@ class AsyncRunner(BaseRunner):
         ...     interval=600)
         """
 
-        def default_save(learner):
-            learner.save(**save_kwargs)
-
         if method is None:
-            method = default_save
             if save_kwargs is None:
                 raise ValueError("Must provide `save_kwargs` if method=None.")
 
-        async def _saver():
+            def default_save(learner: LearnerType) -> None:
+                learner.save(**save_kwargs)
+
+            method = default_save
+
+        async def _saver() -> None:
             while self.status() == "running":
                 method(self.learner)
                 # No asyncio.shield needed, as 'wait' does not cancel any tasks.
@@ -846,7 +878,7 @@ class AsyncRunner(BaseRunner):
         return self.saving_task
 
 
-def _info_text(runner, separator: str = "\n"):
+def _info_text(runner: AsyncRunner[LearnerType], separator: str = "\n") -> str:
     status = runner.status()
 
     color_map = {
@@ -862,7 +894,7 @@ def _info_text(runner, separator: str = "\n"):
     else:
         overhead_color = "\033[31m"  # Red
 
-    info = [
+    info: list[tuple[str, str | int]] = [
         ("time", str(datetime.now())),
         ("status", f"{color_map[status]}{status}\033[0m"),
         ("elapsed time", str(timedelta(seconds=runner.elapsed_time()))),
@@ -873,10 +905,11 @@ def _info_text(runner, separator: str = "\n"):
         info.append(("# of points", runner.learner.npoints))
 
     with suppress(Exception):
-        info.append(("# of samples", runner.learner.nsamples))
+        info.append(("# of samples", cast("_HasSamples", runner.learner).nsamples))
 
     with suppress(Exception):
-        info.append(("latest loss", f"{runner.learner._cache['loss']:.3f}"))
+        cache = cast("_HasLossCache", runner.learner)._cache
+        info.append(("latest loss", f"{cache['loss']:.3f}"))
 
     width = 30
     formatted_info = [f"{k}: {v}".ljust(width) for i, (k, v) in enumerate(info)]
@@ -896,7 +929,7 @@ def simple(
     end_time_goal: datetime | None = None,
     duration_goal: timedelta | int | float | None = None,
     points_per_ask: int = 1,
-):
+) -> None:
     """Run the learner until the goal is reached.
 
     Requests points from the learner, evaluates
@@ -952,10 +985,7 @@ def simple(
             learner.tell(x, y)
 
 
-def replay_log(
-    learner: LearnerType,
-    log: list[tuple[Literal["tell"], Any, Any] | tuple[Literal["ask"], int]],
-) -> None:
+def replay_log(learner: BaseLearner, log: list[_LogEntry]) -> None:
     """Apply a sequence of method calls to a learner.
 
     This is useful for debugging runners.
@@ -1010,22 +1040,20 @@ def _ensure_executor(executor: ExecutorTypes | None) -> concurrent.Executor:
         )
 
 
-def _get_ncores(
-    ex: ExecutorTypes,
-) -> int:
+def _get_ncores(ex: concurrent.Executor) -> int:
     """Return the maximum  number of cores that an executor can use."""
     if with_ipyparallel:
-        import ipyparallel
+        import ipyparallel.client.view
     if with_distributed:
-        import distributed
+        import distributed.cfexecutor
     if with_mpi4py:
         import mpi4py.futures
     if with_ipyparallel and isinstance(ex, ipyparallel.client.view.ViewExecutor):
         return len(ex.view)
     elif isinstance(ex, concurrent.ProcessPoolExecutor | concurrent.ThreadPoolExecutor):
-        return ex._max_workers  # type: ignore[union-attr]
+        return cast("_HasMaxWorkers", ex)._max_workers
     elif isinstance(ex, loky.reusable_executor._ReusablePoolExecutor):
-        return ex._max_workers  # type: ignore[union-attr]
+        return cast("_HasMaxWorkers", ex)._max_workers
     elif isinstance(ex, SequentialExecutor):
         return 1
     elif with_distributed and isinstance(ex, distributed.cfexecutor.ClientExecutor):
@@ -1041,7 +1069,9 @@ def _get_ncores(
 
 
 # TODO: deprecate
-def stop_after(*, seconds=0, minutes=0, hours=0) -> Callable[[LearnerType], bool]:
+def stop_after(
+    *, seconds: float = 0, minutes: float = 0, hours: float = 0
+) -> Callable[[BaseLearner], bool]:
     """Stop a runner after a specified time.
 
     For example, to specify a runner that should stop after
@@ -1076,11 +1106,11 @@ def stop_after(*, seconds=0, minutes=0, hours=0) -> Callable[[LearnerType], bool
 
 
 class _TimeGoal:
-    def __init__(self, dt: timedelta | datetime | int | float):
+    def __init__(self, dt: timedelta | datetime | int | float) -> None:
         self.dt = dt if isinstance(dt, timedelta | datetime) else timedelta(seconds=dt)
-        self.start_time = None
+        self.start_time: datetime | None = None
 
-    def __call__(self, _):
+    def __call__(self, _: BaseLearner) -> bool:
         if isinstance(self.dt, timedelta):
             if self.start_time is None:
                 self.start_time = datetime.now()
@@ -1149,29 +1179,31 @@ def auto_goal(
         ]
         return lambda learner: all(
             goal(lrn)
-            for lrn, goal in zip(learner.learners, goals)  # type: ignore[attr-defined]
+            for lrn, goal in zip(cast("_HasLearners", learner).learners, goals)
         )
     if npoints is not None:
-        return lambda learner: learner.npoints >= npoints  # type: ignore[operator]
+        return lambda learner: learner.npoints >= npoints
     if end_time is not None:
         return _TimeGoal(end_time)
     if duration is not None:
         return _TimeGoal(duration)
     if isinstance(learner, DataSaver):
         assert learner is not None
-        return auto_goal(
-            learner=learner.learner,  # type: ignore[arg-type]
+        goal = auto_goal(
+            learner=learner.learner,
             loss=loss,
             npoints=npoints,
             end_time=end_time,
             duration=duration,
             allow_running_forever=allow_running_forever,
         )
+        # DataSaver delegates attributes to its wrapped learner.
+        return cast("Callable[[LearnerType], bool]", goal)
     if all(v is None for v in opts):
         if isinstance(learner, SequenceLearner):
-            return SequenceLearner.done  # type: ignore[return-value]
+            return cast("Callable[[LearnerType], bool]", SequenceLearner.done)
         if isinstance(learner, IntegratorLearner):
-            return IntegratorLearner.done  # type: ignore[return-value]
+            return cast("Callable[[LearnerType], bool]", IntegratorLearner.done)
         if not allow_running_forever:
             raise ValueError(
                 "Goal is None which means the learners"
@@ -1192,7 +1224,7 @@ def _goal(
     end_time_goal: datetime | None,
     duration_goal: timedelta | int | float | None,
     allow_running_forever: bool,
-):
+) -> Callable[[LearnerType], bool]:
     if callable(goal):
         return goal
 

@@ -9,6 +9,8 @@ import random
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
+from typing import Any
 
 import flaky
 import numpy as np
@@ -103,7 +105,9 @@ def simple_run(learner, n):
 
 # Library of functions and associated learners.
 
-learner_function_combos = collections.defaultdict(list)
+learner_function_combos: dict[type, list[tuple[Callable[..., Any], dict[str, Any]]]] = (
+    collections.defaultdict(list)
+)
 
 
 def learn_with(learner_type, **init_kwargs):
@@ -157,12 +161,12 @@ def sphere_of_fire(xyz, d: uniform(0.2, 0.5)):  # type: ignore[valid-type]
 
 @learn_with(SequenceLearner, sequence=range(1000))
 @learn_with(AverageLearner, rtol=1)
-def gaussian(n):  # type: ignore[valid-type]
+def gaussian(n):
     return random.gauss(1, 1)
 
 
 @learn_with(AverageLearner1D, bounds=(-2, 2))
-def noisy_peak(  # type: ignore[valid-type]
+def noisy_peak(
     seed_x,
     sigma: uniform(1.5, 2.5),  # type: ignore[valid-type]
     peak_width: uniform(0.04, 0.06),  # type: ignore[valid-type]

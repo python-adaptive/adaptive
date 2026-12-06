@@ -7,26 +7,48 @@ import inspect
 import os
 import pickle
 import warnings
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from itertools import product
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast
 
 import cloudpickle
 
 if TYPE_CHECKING:
+    from os import PathLike
+
+    import pandas
     from dask.distributed import Client as AsyncDaskClient
 
 
-def named_product(**items: Sequence[Any]):
+P = ParamSpec("P")
+T = TypeVar("T")
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+class _Restorable(Protocol):
+    def __getstate__(self) -> Any: ...
+
+    def __setstate__(self, state: Any, /) -> None: ...
+
+
+class _HasCache(Protocol):
+    _cache: dict[str, Any]
+
+
+class _HasName(Protocol):
+    __name__: str
+
+
+def named_product(**items: Sequence[T]) -> list[dict[str, T]]:
     names = items.keys()
     vals = items.values()
     return [dict(zip(names, res)) for res in product(*vals)]
 
 
 @contextmanager
-def restore(*learners) -> Iterator[None]:
+def restore(*learners: _Restorable) -> Generator[None, None, None]:
     states = [learner.__getstate__() for learner in learners]
     try:
         yield
@@ -35,22 +57,23 @@ def restore(*learners) -> Iterator[None]:
             learner.__setstate__(state)
 
 
-def cache_latest(f: Callable) -> Callable:
+def cache_latest(f: Callable[P, T]) -> Callable[P, T]:
     """Cache the latest return value of the function and add it
     as 'self._cache[f.__name__]'."""
 
     @functools.wraps(f)
-    def wrapper(*args, **kwargs):
-        self = args[0]
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
+        self = cast(_HasCache, args[0])
         if not hasattr(self, "_cache"):
             self._cache = {}
-        self._cache[f.__name__] = f(*args, **kwargs)
-        return self._cache[f.__name__]
+        named = cast(_HasName, f)
+        self._cache[named.__name__] = f(*args, **kwargs)
+        return self._cache[named.__name__]
 
     return wrapper
 
 
-def save(fname: str, data: Any, compress: bool = True) -> bool:
+def save(fname: str | PathLike[str], data: Any, compress: bool = True) -> bool:
     fname = os.path.expanduser(fname)
     dirname = os.path.dirname(fname)
     if dirname:
@@ -79,22 +102,26 @@ def save(fname: str, data: Any, compress: bool = True) -> bool:
     return True
 
 
-def load(fname: str, compress: bool = True) -> Any:
+def load(fname: str | PathLike[str], compress: bool = True) -> Any:
     fname = os.path.expanduser(fname)
-    _open = gzip.open if compress else open
-    with _open(fname, "rb") as f:  # type: ignore[operator]
+    if compress:
+        with gzip.open(fname, "rb") as f:
+            return cloudpickle.load(f)
+    with open(fname, "rb") as f:
         return cloudpickle.load(f)
 
 
-def copy_docstring_from(other: Callable) -> Callable:
-    def decorator(method):
+def copy_docstring_from(other: Callable[..., Any]) -> Callable[[F], F]:
+    def decorator(method: F) -> F:
         method.__doc__ = other.__doc__
         return method
 
     return decorator
 
 
-def _default_parameters(function, function_prefix: str = "function."):
+def _default_parameters(
+    function: Callable[..., Any], function_prefix: str = "function."
+) -> dict[str, Any]:
     sig = inspect.signature(function)
     defaults = {
         f"{function_prefix}{k}": v.default
@@ -104,13 +131,19 @@ def _default_parameters(function, function_prefix: str = "function."):
     return defaults
 
 
-def assign_defaults(function, df, function_prefix: str = "function."):
+def assign_defaults(
+    function: Callable[..., Any],
+    df: pandas.DataFrame,
+    function_prefix: str = "function.",
+) -> None:
     defaults = _default_parameters(function, function_prefix)
     for k, v in defaults.items():
         df[k] = len(df) * [v]
 
 
-def partial_function_from_dataframe(function, df, function_prefix: str = "function."):
+def partial_function_from_dataframe(
+    function: Callable[..., T], df: pandas.DataFrame, function_prefix: str = "function."
+) -> Callable[..., T]:
     if function_prefix == "":
         raise ValueError(
             "The function_prefix cannot be an empty string because"
@@ -152,50 +185,64 @@ class SequentialExecutor(concurrent.Executor):
     This executor is mainly for testing.
     """
 
-    def submit(self, fn: Callable, *args, **kwargs) -> concurrent.Future:  # type: ignore[override]
-        fut: concurrent.Future = concurrent.Future()
-        try:
-            fut.set_result(fn(*args, **kwargs))
-        except Exception as e:
-            fut.set_exception(e)
-        return fut
+    if TYPE_CHECKING:
 
-    def map(self, fn, *iterable, timeout=None, chunksize=1):
+        def submit(
+            self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+        ) -> concurrent.Future[T]: ...
+
+    else:
+
+        def submit(
+            self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+        ) -> concurrent.Future[T]:
+            fut: concurrent.Future[T] = concurrent.Future()
+            try:
+                fut.set_result(fn(*args, **kwargs))
+            except Exception as e:
+                fut.set_exception(e)
+            return fut
+
+    def map(
+        self,
+        fn: Callable[..., T],
+        *iterable: Iterable[Any],
+        timeout: float | None = None,
+        chunksize: int = 1,
+    ) -> Iterator[T]:
         return map(fn, iterable)
 
-    def shutdown(self, wait=True):
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         pass
 
 
-def _cache_key(args: tuple[Any], kwargs: dict[str, Any]) -> str:
+def _cache_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
     arg_strings = [str(a) for a in args]
     kwarg_strings = [f"{k}={v}" for k, v in sorted(kwargs.items())]
     return "_".join(arg_strings + kwarg_strings)
 
 
-T = TypeVar("T")
-
-
 def daskify(
     client: AsyncDaskClient, cache: bool = False
-) -> Callable[[Callable[..., T]], Callable[..., Awaitable[T]]]:
+) -> Callable[[Callable[P, T]], Callable[P, Awaitable[T]]]:
     from dask import delayed
 
-    def _daskify(func: Callable[..., T]) -> Callable[..., Awaitable[T]]:
+    def _daskify(func: Callable[P, T]) -> Callable[P, Awaitable[T]]:
         if cache:
-            func.cache = {}  # type: ignore[attr-defined]
+            setattr(func, "cache", {})  # noqa: B010
 
         delayed_func = delayed(func)
 
         @wraps(func)
-        async def wrapper(*args: Any, **kwargs: Any) -> T:
+        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
             if cache:
-                key = _cache_key(args, kwargs)  # type: ignore[arg-type]
-                future = func.cache.get(key)  # type: ignore[attr-defined]
+                key = _cache_key(args, kwargs)
+                cached: dict[str, Awaitable[T]] = getattr(func, "cache")  # noqa: B009
+                future = cached.get(key)
 
                 if future is None:
                     future = client.compute(delayed_func(*args, **kwargs))
-                    func.cache[key] = future  # type: ignore[attr-defined]
+                    getattr(func, "cache")[key] = future  # noqa: B009
             else:
                 future = client.compute(delayed_func(*args, **kwargs))
 
