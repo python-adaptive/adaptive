@@ -1,10 +1,13 @@
 import platform
 import sys
 import time
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+import adaptive.runner
 from adaptive.learner import (
     BalancingLearner,
     DataSaver,
@@ -263,3 +266,84 @@ def test_simple_points_per_ask():
     finally:
         # Restore original method
         Learner1D.ask = original_ask
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [[(0, 4)], [(0, 4), (0.3, 1)], [(0, 1), (0.3, 4)]],
+    ids=["constant", "scale-down", "scale-up"],
+)
+def test_overhead_with_a_changing_number_of_workers(monkeypatch, schedule):
+    # The executor's workers change during the run, as with an adaptively
+    # scaling cluster (#187). Dividing each evaluation by the number of workers
+    # when it finished made the overhead negative after a scale-down.
+    start = time.time()
+
+    def ncores(executor):
+        elapsed = time.time() - start
+        return [n for since, n in schedule if elapsed >= since][-1]
+
+    monkeypatch.setattr(adaptive.runner, "_get_ncores", ncores)
+
+    def f(x):
+        time.sleep(0.05)
+        return x
+
+    with ThreadPoolExecutor(4) as executor:
+        runner = BlockingRunner(
+            Learner1D(f, (-1, 1)), duration_goal=0.6, executor=executor
+        )
+    assert 0 <= runner.overhead() < 50
+
+
+class _ManualExecutor(Executor):
+    """Hands out futures that the test completes itself."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        return Future()
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    [
+        # Two workers throughout, idle for 0.5 s between the two rounds:
+        # 5 worker-seconds offered, 4 used. Same as before the change.
+        ([(0, "fill", 2), (1, "finish", 2), (1.5, "fill", 2), (2.5, "finish", 2)], 20),
+        # Four workers, down to one while the four points are still pending,
+        # which then finish in two batches; the pending points count as long
+        # as there are more of them than workers. 10 offered, 9 used.
+        (
+            [(0, "fill", 4), (1, "fill", 1), (2, "finish", 2), (2.5, "finish", 2)]
+            + [(3.5, "idle", 0)],
+            10,
+        ),
+        # One worker, up to three after an idle second: 5 offered, 4 used.
+        ([(0, "fill", 1), (1, "finish", 1), (2, "fill", 3), (3, "finish", 3)], 20),
+    ],
+    ids=["constant", "scale-down", "scale-up"],
+)
+def test_overhead_is_the_share_of_unused_worker_time(monkeypatch, steps, expected):
+    clock = SimpleNamespace(now=0.0)
+    workers = SimpleNamespace(n=1)
+    monkeypatch.setattr(
+        adaptive.runner, "time", SimpleNamespace(time=lambda: clock.now)
+    )
+    monkeypatch.setattr(adaptive.runner, "_get_ncores", lambda executor: workers.n)
+
+    # A goal that is met at once, so that the test drives the runner itself.
+    runner = BlockingRunner(
+        Learner1D(lambda x: x, (-1, 1)), goal=lambda _: True, executor=_ManualExecutor()
+    )
+    runner.end_time = None
+    pending = []
+    for now, action, n in steps:
+        clock.now = now
+        if action == "fill":  # the executor has n workers, the runner fills them
+            workers.n = n
+            pending += [fut for fut in runner._get_futures() if fut not in pending]
+        elif action == "finish":  # the n oldest points finish
+            done, pending = pending[:n], pending[n:]
+            for fut in done:
+                fut.set_result(0.0)
+            runner._process_futures(set(done))
+    assert runner.overhead() == pytest.approx(expected)
