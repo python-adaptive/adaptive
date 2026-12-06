@@ -321,7 +321,9 @@ class AverageLearner1D(Learner1D):
             self._update_neighbors(x, self.neighbors_combined)
             self._update_losses(x, real=False)
 
-    def tell(self, seed_x: Point, y: float) -> None:  # type: ignore[override]
+    def tell(  # type: ignore[override]
+        self, seed_x: Point, y: float | np.floating | np.integer
+    ) -> None:
         seed, x = seed_x
         if y is None:
             raise TypeError(
@@ -329,12 +331,14 @@ class AverageLearner1D(Learner1D):
                 "to indicate that this value is currently being calculated"
             )
 
+        # Leave NumPy samples in their original dtype.
+        sample: Any = y
         if x not in self.data:
-            self._update_data(x, y, "new")
-            self._update_data_structures(seed_x, y, "new")
+            self._update_data(x, sample, "new")
+            self._update_data_structures(seed_x, sample, "new")
         elif seed not in self._data_samples[x]:  # check if the seed is new
-            self._update_data(x, y, "resampled")
-            self._update_data_structures(seed_x, y, "resampled")
+            self._update_data(x, sample, "resampled")
+            self._update_data_structures(seed_x, sample, "resampled")
         self.pending_points.discard(seed_x)
 
     def _update_rescaled_error_in_mean(self, x: float, point_type: str) -> None:
@@ -496,9 +500,12 @@ class AverageLearner1D(Learner1D):
 
     def tell_many(  # type: ignore[override]
         self,
-        xs: Sequence[Point] | np.ndarray,
-        ys: Sequence[float] | np.ndarray,  # type: ignore[override]
+        xs: Iterable[Point] | np.ndarray,
+        ys: Iterable[float | np.floating | np.integer] | np.ndarray,
     ) -> None:
+        if not isinstance(xs, Sequence | np.ndarray):
+            xs = list(xs)
+
         # Check that all x are within the bounds
         # TODO: remove this requirement, all other learners add the data
         # but ignore it going forward.
@@ -508,7 +515,7 @@ class AverageLearner1D(Learner1D):
             )
 
         # Create a mapping of points to a list of samples
-        mapping: defaultdict[float, dict[int, float]] = defaultdict(dict)
+        mapping: defaultdict[float, dict[int, Any]] = defaultdict(dict)
         for (seed, x), y in zip(xs, ys):
             mapping[x][seed] = y
 

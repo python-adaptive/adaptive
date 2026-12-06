@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from functools import partial
 from operator import itemgetter
@@ -29,8 +29,19 @@ def dispatch(child_functions: list[Callable], arg: Any) -> Any:
 STRATEGY_TYPE: TypeAlias = Literal["loss_improvements", "loss", "npoints", "cycle"]
 
 CDIMS_TYPE: TypeAlias = (
-    Sequence[dict[str, Any]] | tuple[Sequence[str], Sequence[tuple[Any, ...]]] | None
+    Iterable[dict[str, Any]] | tuple[Sequence[str], Iterable[Iterable[Any]]] | None
 )
+
+
+def _normalize_cdims(cdims: CDIMS_TYPE) -> Sequence[dict[str, Any]] | None:
+    if cdims is None:
+        return None
+    if not isinstance(cdims, Sequence):
+        cdims = list(cdims)
+    if cdims and not isinstance(cdims[0], dict):
+        keys, values_list = cdims
+        return [dict(zip(keys, values)) for values in values_list]
+    return cast(Sequence[dict[str, Any]], cdims)
 
 
 ProductLearner = TypeVar("ProductLearner", bound=BaseLearner)
@@ -43,7 +54,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
     ----------
     learners : sequence of `~adaptive.BaseLearner`\s
         The learners from which to choose. These must all have the same type.
-    cdims : sequence of dicts, or (keys, iterable of values), optional
+    cdims : iterable of dicts, or (keys, iterable of values), optional
         Constant dimensions; the parameters that label the learners. Used
         in `plot`.
         Example inputs that all give identical results:
@@ -104,7 +115,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         self._ask_cache: dict[int, Any] = {}
         self._loss: dict[int, float] = {}
         self._pending_loss: dict[int, float] = {}
-        self._cdims_default = cdims
+        self._cdims_default = _normalize_cdims(cdims)
 
         if len({learner.__class__ for learner in self.learners}) > 1:
             raise TypeError("A BalacingLearner can handle only one type of learners.")
@@ -134,7 +145,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         return pending_points
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         return sum(lrn.npoints for lrn in self.learners)
 
     @property
@@ -344,14 +355,14 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
     def plot(
         self,
         cdims: CDIMS_TYPE = None,
-        plotter: Callable[[BaseLearner], Any] | None = None,
+        plotter: Callable[[LearnerType], Any] | None = None,
         dynamic: bool = True,
     ):
         """Returns a DynamicMap with sliders.
 
         Parameters
         ----------
-        cdims : sequence of dicts, or (keys, iterable of values), optional
+        cdims : iterable of dicts, or (keys, iterable of values), optional
             Constant dimensions; the parameters that label the learners.
             Example inputs that all give identical results:
 
@@ -384,21 +395,17 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
              ``(dynamic=False)`` with sliders that are defined by `cdims`.
         """
         hv = ensure_holoviews()
-        cdims = cdims or self._cdims_default
+        plot_cdims = _normalize_cdims(cdims) if cdims else self._cdims_default
 
-        if cdims is None:
-            cdims = [{"i": i} for i in range(len(self.learners))]
-        elif not isinstance(cdims[0], dict):
-            # Normalize the format
-            keys, values_list = cdims
-            cdims = [dict(zip(keys, values)) for values in values_list]
-        cdims = cast(list[dict[str, float]], cdims)
+        if plot_cdims is None:
+            plot_cdims = [{"i": i} for i in range(len(self.learners))]
         mapping = {
-            tuple(_cdims.values()): lrn for lrn, _cdims in zip(self.learners, cdims)
+            tuple(_cdims.values()): lrn
+            for lrn, _cdims in zip(self.learners, plot_cdims)
         }
 
         d = defaultdict(list)
-        for _cdims in cdims:
+        for _cdims in plot_cdims:
             for k, v in _cdims.items():
                 d[k].append(v)
 
@@ -435,7 +442,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         f,
         learner_type: Callable[..., ProductLearner],
         learner_kwargs: dict[str, Any],
-        combos: dict[str, Sequence[Any]],
+        combos: Mapping[str, Iterable[Any]],
     ) -> BalancingLearner[ProductLearner]:
         """Create a `BalancingLearner` with learners of all combinations of
         named variables’ values. The `cdims` will be set correctly, so calling
@@ -449,7 +456,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
             The learner that should wrap the function. For example `Learner1D`.
         learner_kwargs : dict
             Keyword argument for the `learner_type`. For example `dict(bounds=[0, 1])`.
-        combos : dict (mapping individual fn arguments -> sequence of values)
+        combos : mapping (individual fn arguments to iterables of values)
             For all combinations of each argument a learner will be instantiated.
 
         Returns
@@ -462,7 +469,7 @@ class BalancingLearner(BaseLearner, Generic[LearnerType]):
         >>> def f(x, n, alpha, beta):
         ...     return scipy.special.eval_jacobi(n, alpha, beta, x)
 
-        >>> combos = {
+        >>> combos: dict[str, Iterable[Any]] = {
         ...     'n': [1, 2, 4, 8, 16],
         ...     'alpha': np.linspace(0, 2, 3),
         ...     'beta': np.linspace(0, 1, 5),

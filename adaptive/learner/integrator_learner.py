@@ -533,7 +533,7 @@ class IntegratorLearner(BaseLearner):
         return self._stack
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 

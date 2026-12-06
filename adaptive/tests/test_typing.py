@@ -5,7 +5,7 @@ import sys
 from importlib.resources import files
 from typing import get_origin
 
-from adaptive import BalancingLearner, DataSaver, Learner1D, Runner
+from adaptive import AverageLearner1D, BalancingLearner, DataSaver, Learner1D, Runner
 
 
 def test_py_typed_marker():
@@ -56,3 +56,16 @@ for method in (
         ],
         check=True,
     )
+
+
+def test_tell_many_accepts_iterators():
+    xs = [0, 1, 2]
+    learner = Learner1D(float, (0, 2))
+    learner.tell_many(iter(xs), map(learner.function, xs))
+    assert learner.data == {0: 0, 1: 1, 2: 2}
+
+    samples = [(seed, x) for x in xs for seed in range(2)]
+    average = AverageLearner1D(lambda point: point[1], (0, 2))
+    average.tell_many(iter(samples), map(average.function, samples))
+    assert average.data == learner.data
+    assert average.nsamples == len(samples)

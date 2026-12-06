@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from itertools import product
 
 import numpy as np
 import pytest
@@ -17,6 +18,24 @@ from adaptive.learner import (
 from adaptive.runner import BlockingRunner, simple
 
 strategies = ["loss", "loss_improvements", "npoints", "cycle"]
+
+
+@pytest.mark.parametrize("as_dicts", [True, False])
+def test_plot_reuses_default_iterable_cdims(as_dicts):
+    hv = pytest.importorskip("holoviews")
+    pytest.importorskip("bokeh")
+    hv.extension("bokeh")
+    cdims = ({"n": n} for n in (1, 2)) if as_dicts else (["n"], product([1, 2]))
+    learners = [Learner1D(float, bounds=(0, 1)) for _ in range(2)]
+    learner = BalancingLearner(learners, cdims=cdims)
+
+    def plotter(child: Learner1D):
+        return hv.Curve(child.bounds)
+
+    for _ in range(2):
+        plot = learner.plot(plotter=plotter)
+        assert plot.kdims[0].values == [1, 2]
+        assert isinstance(plot[1], hv.Curve)
 
 
 def test_balancing_learner_loss_cache():

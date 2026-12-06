@@ -68,7 +68,7 @@ class AverageLearner(BaseLearner):
         self.function = function
         self.atol = atol
         self.rtol = rtol
-        self.npoints = 0
+        self.npoints: int = 0
         # Cannot estimate standard deviation with fewer than 2 points.
         self.min_npoints = max(min_npoints, 2)
         self.sum_f: float = 0.0

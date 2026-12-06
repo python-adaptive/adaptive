@@ -92,7 +92,7 @@ def uniform_loss(
 
 def std_loss(
     simplex: Simplex, values: Sequence[Any] | np.ndarray, value_scale: float
-) -> float:
+) -> np.ndarray:
     """
     Computes the loss of the simplex based on the standard deviation.
 
@@ -107,7 +107,8 @@ def std_loss(
 
     Returns
     -------
-    loss : float
+    loss : numpy.ndarray
+        A one-element array containing the loss.
     """
 
     r = np.linalg.norm(np.std(values, axis=0))
@@ -342,7 +343,7 @@ class LearnerND(BaseLearner):
         bounds: Sequence[Sequence[float | np.floating | np.integer]]
         | np.ndarray
         | scipy.spatial.ConvexHull,
-        loss_per_simplex: Callable[..., float] | None = None,
+        loss_per_simplex: Callable[..., float | np.ndarray] | None = None,
         *,
         anisotropic: bool = False,
         triangulation_backend: Literal["auto", "python", "rust"] | type = "auto",
@@ -351,7 +352,7 @@ class LearnerND(BaseLearner):
         self._vdim: int | None = None
         # Prefer the Rust implementation of the default loss when the Rust
         # backend is active; it computes the same embedded simplex volume.
-        self.loss_per_simplex: Callable[..., float] = (
+        self.loss_per_simplex: Callable[..., float | np.ndarray] = (
             loss_per_simplex or rust_default_loss or default_loss
         )
 
@@ -443,7 +444,7 @@ class LearnerND(BaseLearner):
         )
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -602,7 +603,7 @@ class LearnerND(BaseLearner):
     def tell(
         self,
         point: Iterable[float] | np.ndarray,
-        value: float | Sequence[float] | np.ndarray | None,
+        value: float | np.floating | np.integer | Sequence[float] | np.ndarray | None,
     ) -> None:
         point = tuple(point)
         if point in self.data:

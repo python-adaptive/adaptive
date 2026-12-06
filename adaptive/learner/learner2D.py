@@ -564,7 +564,7 @@ class Learner2D(BaseLearner):
         return points * self.xy_scale + self.xy_mean
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -712,7 +712,7 @@ class Learner2D(BaseLearner):
     def tell(
         self,
         point: Iterable[float] | np.ndarray,
-        value: float | Iterable[float] | np.ndarray,
+        value: float | np.floating | np.integer | Iterable[float] | np.ndarray,
     ) -> None:
         x, y = point
         point = (x, y)

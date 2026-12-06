@@ -430,7 +430,7 @@ def algorithm_4(
 
 
 def f0(x: float | np.ndarray) -> float | np.ndarray:
-    return x * np.sin(1 / x) * np.sqrt(abs(1 - x))
+    return x * np.sin(1 / x) * np.sqrt(np.abs(1 - x))
 
 
 def f7(x):

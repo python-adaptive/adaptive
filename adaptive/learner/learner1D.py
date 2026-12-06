@@ -3,7 +3,7 @@ from __future__ import annotations
 import collections.abc
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from copy import copy, deepcopy
 from typing import Any, TypeAlias
 
@@ -281,7 +281,7 @@ class Learner1D(BaseLearner):
         self.losses_combined = loss_manager(self._scale[0])
 
         # The precision in 'x' below which we set losses to 0.
-        self._dx_eps = 2 * max(np.abs(bounds)) * np.finfo(float).eps
+        self._dx_eps = 2 * max(np.abs(np.asarray(bounds))) * np.finfo(float).eps
 
         self.bounds: tuple[float, float] = (float(bounds[0]), float(bounds[1]))
         self.__missing_bounds = set(self.bounds)  # cache of missing bounds
@@ -395,7 +395,7 @@ class Learner1D(BaseLearner):
             )
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -557,7 +557,11 @@ class Learner1D(BaseLearner):
                 self._bbox[1][1] = max(self._bbox[1][1], y)
                 self._scale[1] = self._bbox[1][1] - self._bbox[1][0]
 
-    def tell(self, x: float, y: float | Sequence[float] | np.ndarray) -> None:
+    def tell(
+        self,
+        x: float,
+        y: float | np.floating | np.integer | Sequence[float] | np.ndarray,
+    ) -> None:
         if x in self.data:
             # The point is already evaluated before
             return
@@ -600,13 +604,15 @@ class Learner1D(BaseLearner):
         self._update_neighbors(x, self.neighbors_combined)
         self._update_losses(x, real=False)
 
-    def tell_many(  # type: ignore[override]
+    def tell_many(
         self,
-        xs: Sequence[float] | np.ndarray,
-        ys: Sequence[Any] | np.ndarray,
+        xs: Iterable[float] | np.ndarray,
+        ys: Iterable[Any],
         *,
         force: bool = False,
     ) -> None:
+        if not isinstance(xs, Sequence | np.ndarray):
+            xs = list(xs)
         if not force and not (len(xs) > 0.5 * len(self.data) and len(xs) > 2):
             # Only run this more efficient method if there are
             # at least 2 points and the amount of points added are

@@ -152,7 +152,7 @@ class SequenceLearner(BaseLearner):
         return list(self.data.values())
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         return len(self.data)
 
     def to_dataframe(  # type: ignore[override]

@@ -95,9 +95,13 @@ class BaseLearner(abc.ABC):
     """
 
     data: dict[Any, Any]
-    npoints: int
     pending_points: set[Any]
     function: Callable[..., Any]
+
+    if TYPE_CHECKING:
+
+        @property
+        def npoints(self) -> int: ...
 
     def tell(self, x: Any, y: Any) -> None:
         """Tell the learner about a single value.
