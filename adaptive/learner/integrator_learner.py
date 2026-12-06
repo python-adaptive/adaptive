@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from math import sqrt
 from operator import attrgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import cloudpickle
 import numpy as np
@@ -14,7 +14,7 @@ from scipy.linalg import norm
 from sortedcontainers import SortedSet
 
 from adaptive.learner import integrator_coeffs as coeff
-from adaptive.learner.base_learner import BaseLearner
+from adaptive.learner.base_learner import BaseLearner, DataFrame
 from adaptive.notebook_integration import ensure_holoviews
 from adaptive.utils import assign_defaults, cache_latest, restore
 
@@ -311,7 +311,7 @@ class _Interval:
                     child for child in ival.children if child.done_leaves is not None
                 ]
 
-                if not all(len(child.done_leaves) for child in unused_children):  # type: ignore[arg-type]
+                if not all(child.done_leaves for child in unused_children):
                     break
 
                 if ival.done_leaves is None:
@@ -341,7 +341,12 @@ class _Interval:
 
 
 class IntegratorLearner(BaseLearner):
-    def __init__(self, function: Callable, bounds: tuple[int, int], tol: float) -> None:
+    def __init__(
+        self,
+        function: Callable[[float], Any],
+        bounds: Sequence[float | np.floating | np.integer] | np.ndarray,
+        tol: float,
+    ) -> None:
         """
         Parameters
         ----------
@@ -375,7 +380,7 @@ class IntegratorLearner(BaseLearner):
         plot : hv.Scatter
             Plots all the points that are evaluated.
         """
-        self.function = function  # type: ignore
+        self.function = function
         self.bounds = bounds
         self.tol = tol
         self.max_ivals = 1000
@@ -433,7 +438,7 @@ class IntegratorLearner(BaseLearner):
                         assert ival in self.ivals
                         self.priority_split.append(ival)
 
-    def tell_pending(self):
+    def tell_pending(self) -> None:  # type: ignore[override]
         pass
 
     def propagate_removed(self, ival: _Interval) -> None:
@@ -528,7 +533,7 @@ class IntegratorLearner(BaseLearner):
         return self._stack
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -579,7 +584,7 @@ class IntegratorLearner(BaseLearner):
         function_prefix: str = "function.",
         x_name: str = "x",
         y_name: str = "y",
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a `pandas.DataFrame`.
 
         Parameters
@@ -615,7 +620,7 @@ class IntegratorLearner(BaseLearner):
 
     def load_dataframe(  # type: ignore[override]
         self,
-        df: pandas.DataFrame,
+        df: DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         x_name: str = "x",
@@ -689,5 +694,5 @@ class IntegratorLearner(BaseLearner):
     def __setstate__(self, state):
         function, bounds, tol, data = state
         function = cloudpickle.loads(function)
-        self.__init__(function, bounds, tol)
+        type(self).__init__(self, function, bounds, tol)
         self._set_data(data)

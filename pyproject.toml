@@ -57,7 +57,6 @@ test = [
     "pytest-timeout",
     "pytest-xdist",
     "pre_commit",
-    "typeguard",
     "coverage",
 ]
 dev = ["adaptive[test,nox,notebook,other]"]
@@ -92,6 +91,9 @@ docs = [
 [tool.setuptools.packages.find]
 include = ["adaptive.*", "adaptive"]
 
+[tool.setuptools.package-data]
+adaptive = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["adaptive"]
 addopts = "--durations=5 --cov --cov-append --cov-fail-under=70 -vvv --cov-report="
@@ -115,6 +117,19 @@ output = ".coverage.xml"
 [tool.mypy]
 ignore_missing_imports = true
 python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = ["adaptive.tests.*"]
+check_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["adaptive_triangulation.*", "scipy.*", "pandas.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
 
 [tool.ruff]
 line-length = 88
@@ -124,7 +139,6 @@ target-version = "py311"
 select = ["B", "C", "E", "F", "W", "T", "B9", "I", "UP"]
 ignore = [
     "T20",     # flake8-print
-    "ANN101",  # Missing type annotation for {name} in method
     "S101",    # Use of assert detected
     "PD901",   # df is a bad variable name. Be kinder to your future self.
     "ANN401",  # Dynamically typed expressions (typing.Any) are disallowed in {name}

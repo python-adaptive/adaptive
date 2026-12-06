@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from math import sqrt
+from typing import Any
 
 import cloudpickle
 import numpy as np
 
-from adaptive.learner.base_learner import BaseLearner
+from adaptive.learner.base_learner import BaseLearner, DataFrame
 from adaptive.notebook_integration import ensure_holoviews
-from adaptive.types import Float, Int, Real
 from adaptive.utils import (
     assign_defaults,
     cache_latest,
@@ -51,7 +51,7 @@ class AverageLearner(BaseLearner):
 
     def __init__(
         self,
-        function: Callable[[int], Real],
+        function: Callable[[int], Any],
         atol: float | None = None,
         rtol: float | None = None,
         min_npoints: int = 2,
@@ -65,14 +65,14 @@ class AverageLearner(BaseLearner):
 
         self.data = {}
         self.pending_points = set()
-        self.function = function  # type: ignore
+        self.function = function
         self.atol = atol
         self.rtol = rtol
-        self.npoints = 0
+        self.npoints: int = 0
         # Cannot estimate standard deviation with fewer than 2 points.
         self.min_npoints = max(min_npoints, 2)
-        self.sum_f: Real = 0.0
-        self.sum_f_sq: Real = 0.0
+        self.sum_f: float = 0.0
+        self.sum_f_sq: float = 0.0
 
     def new(self) -> AverageLearner:
         """Create a copy of `~adaptive.AverageLearner` without the data."""
@@ -92,7 +92,7 @@ class AverageLearner(BaseLearner):
         function_prefix: str = "function.",
         seed_name: str = "seed",
         y_name: str = "y",
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a `pandas.DataFrame`.
 
         Parameters
@@ -128,7 +128,7 @@ class AverageLearner(BaseLearner):
 
     def load_dataframe(  # type: ignore[override]
         self,
-        df: pandas.DataFrame,
+        df: DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         seed_name: str = "seed",
@@ -160,7 +160,7 @@ class AverageLearner(BaseLearner):
                 self.function, df, function_prefix
             )
 
-    def ask(self, n: int, tell_pending: bool = True) -> tuple[list[int], list[Float]]:
+    def ask(self, n: int, tell_pending: bool = True) -> tuple[list[int], list[float]]:
         points = list(range(self.n_requested, self.n_requested + n))
 
         if any(p in self.data or p in self.pending_points for p in points):
@@ -177,27 +177,31 @@ class AverageLearner(BaseLearner):
                 self.tell_pending(p)
         return points, loss_improvements
 
-    def tell(self, n: Int, value: Real) -> None:
+    def tell(
+        self, n: int | np.integer, value: float | np.floating | np.integer
+    ) -> None:
         if n in self.data:
             # The point has already been added before.
             return
 
         self.data[n] = value
         self.pending_points.discard(n)
-        self.sum_f += value
-        self.sum_f_sq += value**2
+        # Keep NumPy's scalar promotion without coercing the sample.
+        sample: Any = value
+        self.sum_f += sample
+        self.sum_f_sq += sample**2
         self.npoints += 1
 
     def tell_pending(self, n: int) -> None:
         self.pending_points.add(n)
 
     @property
-    def mean(self) -> Float:
+    def mean(self) -> float:
         """The average of all values in `data`."""
         return self.sum_f / self.npoints
 
     @property
-    def std(self) -> Float:
+    def std(self) -> float:
         """The corrected sample standard deviation of the values
         in `data`."""
         n = self.npoints
@@ -210,7 +214,7 @@ class AverageLearner(BaseLearner):
         return sqrt(numerator / (n - 1))
 
     @cache_latest
-    def loss(self, real: bool = True, *, n=None) -> Float:
+    def loss(self, real: bool = True, *, n=None) -> float:
         if n is None:
             n = self.npoints if real else self.n_requested
         else:
@@ -225,7 +229,7 @@ class AverageLearner(BaseLearner):
             rloss /= abs(mean)
         return max(aloss, rloss)
 
-    def _loss_improvement(self, n: int) -> Float:
+    def _loss_improvement(self, n: int) -> float:
         loss = self.loss()
         if np.isfinite(loss):
             return loss - self.loss(n=self.npoints + n)
@@ -251,10 +255,10 @@ class AverageLearner(BaseLearner):
         vals = hv.Points(vals)
         return hv.operation.histogram(vals, num_bins=num_bins, dimension="y")
 
-    def _get_data(self) -> tuple[dict[int, Real], int, Real, Real]:
+    def _get_data(self) -> tuple[dict[int, float], int, float, float]:
         return (self.data, self.npoints, self.sum_f, self.sum_f_sq)
 
-    def _set_data(self, data: tuple[dict[int, Real], int, Real, Real]) -> None:
+    def _set_data(self, data: tuple[dict[int, float], int, float, float]) -> None:
         self.data, self.npoints, self.sum_f, self.sum_f_sq = data
 
     def __getstate__(self):
@@ -269,5 +273,5 @@ class AverageLearner(BaseLearner):
     def __setstate__(self, state):
         function, atol, rtol, min_npoints, data = state
         function = cloudpickle.loads(function)
-        self.__init__(function, atol, rtol, min_npoints)
+        type(self).__init__(self, function, atol, rtol, min_npoints)
         self._set_data(data)

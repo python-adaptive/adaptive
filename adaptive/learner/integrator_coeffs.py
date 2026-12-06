@@ -97,7 +97,8 @@ def scalar_product(a: list[Fraction], b: list[Fraction]) -> Fraction:
     lc = len(b) + la + 1
 
     # Compute the even coefficients of the product of a and b.
-    c = lc * [a[0].__class__()]
+    zero = type(a[0])()
+    c = [zero] * lc
     for i, bi in enumerate(b):
         if bi == 0:
             continue
@@ -105,7 +106,7 @@ def scalar_product(a: list[Fraction], b: list[Fraction]) -> Fraction:
             c[i + j] += a[j] * bi
 
     # Calculate the definite integral from -1 to 1.
-    return 2 * sum(c[i] / (i + 1) for i in range(0, lc, 2))  # type: ignore[return-value]
+    return 2 * sum((c[i] / (i + 1) for i in range(0, lc, 2)), start=zero)
 
 
 def calc_bdef(ns: tuple[int, int, int, int]) -> list[np.ndarray]:

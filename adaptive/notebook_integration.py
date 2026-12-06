@@ -6,6 +6,10 @@ import importlib
 import random
 import warnings
 from contextlib import suppress
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from IPython import get_ipython
 
 _holoviews_enabled = False
 _ipywidgets_enabled = False
@@ -80,7 +84,7 @@ def ensure_plotly():
 def in_ipynb() -> bool:
     try:
         # If we are running in IPython, then `get_ipython()` is always a global
-        return get_ipython().__class__.__name__ == "ZMQInteractiveShell"  # type: ignore[name-defined]
+        return get_ipython().__class__.__name__ == "ZMQInteractiveShell"
     except NameError:
         return False
 

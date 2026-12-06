@@ -3,19 +3,19 @@ from __future__ import annotations
 import itertools
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from copy import copy
 from math import sqrt
+from typing import Any
 
 import cloudpickle
 import numpy as np
 from scipy import interpolate
 from scipy.interpolate import CloughTocher2DInterpolator, LinearNDInterpolator
 
-from adaptive.learner.base_learner import BaseLearner
+from adaptive.learner.base_learner import BaseLearner, DataFrame
 from adaptive.learner.triangulation_backend import simplex_volume_in_embedding
 from adaptive.notebook_integration import ensure_holoviews
-from adaptive.types import Bool, Float, Real
 from adaptive.utils import (
     assign_defaults,
     cache_latest,
@@ -61,8 +61,7 @@ def deviations(ip: LinearNDInterpolator) -> np.ndarray:
     p_diff_scaled = p_diff * gs[:, :, None]
     vest = vs[:, :, None] + p_diff_scaled.sum(axis=-1)
     devs = np.sum(np.max(np.abs(vest - vs[:, None]), axis=2), axis=1)
-
-    return np.swapaxes(devs, 0, 1)
+    return devs.T
 
 
 def areas(ip: LinearNDInterpolator) -> np.ndarray:
@@ -82,8 +81,7 @@ def areas(ip: LinearNDInterpolator) -> np.ndarray:
     """
     p = ip.tri.points[ip.tri.simplices]
     q = p[:, :-1, :] - p[:, -1, None, :]
-    areas = abs(q[:, 0, 0] * q[:, 1, 1] - q[:, 0, 1] * q[:, 1, 0]) / 2
-    return areas
+    return abs(q[:, 0, 0] * q[:, 1, 1] - q[:, 0, 1] * q[:, 1, 0]) / 2
 
 
 def uniform_loss(ip: LinearNDInterpolator) -> np.ndarray:
@@ -324,7 +322,7 @@ def choose_point_in_triangle(triangle: np.ndarray, max_badness: int) -> np.ndarr
     return point
 
 
-def triangle_loss(ip):
+def triangle_loss(ip: LinearNDInterpolator) -> list[float]:
     r"""Computes the average of the volumes of the simplex combined with each
     neighbouring point.
 
@@ -345,7 +343,7 @@ def triangle_loss(ip):
     """
     tri = ip.tri
 
-    def get_neighbors(i, ip):
+    def get_neighbors(i):
         n = np.array([tri.simplices[n] for n in tri.neighbors[i] if n != -1])
         # remove the vertices that are in the simplex
         c = np.setdiff1d(n.reshape(-1), tri.simplices[i])
@@ -354,7 +352,7 @@ def triangle_loss(ip):
     simplices = np.concatenate(
         [tri.points[tri.simplices], ip.values[tri.simplices]], axis=-1
     )
-    neighbors = [get_neighbors(i, ip) for i in range(len(tri.simplices))]
+    neighbors = [get_neighbors(i) for i in range(len(tri.simplices))]
 
     return [
         sum(simplex_volume_in_embedding(np.vstack([simplex, n])) for n in neighbors[i])
@@ -428,9 +426,10 @@ class Learner2D(BaseLearner):
 
     def __init__(
         self,
-        function: Callable,
-        bounds: tuple[tuple[Real, Real], tuple[Real, Real]],
-        loss_per_triangle: Callable | None = None,
+        function: Callable[[tuple[float, float]], Any],
+        bounds: Sequence[Sequence[float | np.floating | np.integer]] | np.ndarray,
+        loss_per_triangle: Callable[[LinearNDInterpolator], list[float] | np.ndarray]
+        | None = None,
     ) -> None:
         self.ndim = len(bounds)
         self._vdim: int | None = None
@@ -449,7 +448,7 @@ class Learner2D(BaseLearner):
 
         self._bounds_points = list(itertools.product(*bounds))
         self._stack.update(dict.fromkeys(self._bounds_points, np.inf))
-        self.function = function  # type: ignore
+        self.function = function
         self._ip = self._ip_combined = None
 
         self.stack_size = 10
@@ -459,11 +458,10 @@ class Learner2D(BaseLearner):
 
     @property
     def xy_scale(self) -> np.ndarray:
-        xy_scale = self._xy_scale
         if self.aspect_ratio == 1:
-            return xy_scale
-        else:
-            return np.array([xy_scale[0], xy_scale[1] / self.aspect_ratio])
+            return self._xy_scale
+        x, y = self._xy_scale
+        return np.array([x, y / self.aspect_ratio])
 
     def to_numpy(self):
         """Data as NumPy array of size ``(npoints, 3)`` if ``learner.function`` returns a scalar
@@ -480,7 +478,7 @@ class Learner2D(BaseLearner):
         x_name: str = "x",
         y_name: str = "y",
         z_name: str = "z",
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a `pandas.DataFrame`.
 
         Parameters
@@ -521,13 +519,13 @@ class Learner2D(BaseLearner):
 
     def load_dataframe(  # type: ignore[override]
         self,
-        df: pandas.DataFrame,
+        df: DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         x_name: str = "x",
         y_name: str = "y",
         z_name: str = "z",
-    ):
+    ) -> None:
         """Load data from a `pandas.DataFrame`.
 
         If ``with_default_function_args`` is True, then ``learner.function``'s
@@ -566,7 +564,7 @@ class Learner2D(BaseLearner):
         return points * self.xy_scale + self.xy_mean
 
     @property
-    def npoints(self) -> int:  # type: ignore[override]
+    def npoints(self) -> int:
         """Number of evaluated points."""
         return len(self.data)
 
@@ -653,9 +651,7 @@ class Learner2D(BaseLearner):
         if not self.pending_points:
             return points, values
         points_interp, values_interp = self._data_interp()
-        points_combined = np.vstack([points, points_interp])
-        values_combined = np.vstack([values, values_interp])
-        return points_combined, values_combined
+        return np.vstack([points, points_interp]), np.vstack([values, values_interp])
 
     def ip(self) -> LinearNDInterpolator:
         """Deprecated, use `self.interpolator(scaled=True)`"""
@@ -708,13 +704,18 @@ class Learner2D(BaseLearner):
             self._ip_combined = interpolate.LinearNDInterpolator(points, values)
         return self._ip_combined
 
-    def inside_bounds(self, xy: tuple[float, float]) -> Bool:
+    def inside_bounds(self, xy: tuple[float, float]) -> bool:
         x, y = xy
         (xmin, xmax), (ymin, ymax) = self.bounds
         return xmin <= x <= xmax and ymin <= y <= ymax
 
-    def tell(self, point: tuple[float, float], value: float | Iterable[float]) -> None:
-        point = tuple(point)  # type: ignore[assignment]
+    def tell(
+        self,
+        point: Iterable[float] | np.ndarray,
+        value: float | np.floating | np.integer | Iterable[float] | np.ndarray,
+    ) -> None:
+        x, y = point
+        point = (x, y)
         self.data[point] = value
         if not self.inside_bounds(point):
             return
@@ -723,8 +724,9 @@ class Learner2D(BaseLearner):
         self._ip_combined = None
         self._stack.pop(point, None)
 
-    def tell_pending(self, point: tuple[float, float]) -> None:
-        point = tuple(point)  # type: ignore[assignment]
+    def tell_pending(self, point: Iterable[float] | np.ndarray) -> None:
+        x, y = point
+        point = (x, y)
         if not self.inside_bounds(point):
             return
         self.pending_points.add(point)
@@ -744,22 +746,20 @@ class Learner2D(BaseLearner):
 
         points_new = []
         losses_new = []
-        for _j, _ in enumerate(losses):
+        for _ in losses:
             jsimplex = np.argmax(losses)
             triangle = ip.tri.points[ip.tri.simplices[jsimplex]]
-            point_new = choose_point_in_triangle(triangle, max_badness=5)
-            point_new = tuple(self._unscale(point_new))
+            x, y = self._unscale(choose_point_in_triangle(triangle, max_badness=5))
 
             # np.clip results in numerical precision problems
             # https://github.com/python-adaptive/adaptive/issues/7
             clip = lambda x, lo, up: max(lo, min(up, x))  # noqa: E731
             point_new = (
-                clip(point_new[0], *self.bounds[0]),
-                clip(point_new[1], *self.bounds[1]),
+                clip(x, *self.bounds[0]),
+                clip(y, *self.bounds[1]),
             )
 
             loss_new = losses[jsimplex]
-
             points_new.append(point_new)
             losses_new.append(loss_new)
 
@@ -774,7 +774,7 @@ class Learner2D(BaseLearner):
 
     def ask(
         self, n: int, tell_pending: bool = True
-    ) -> tuple[list[tuple[float, float] | np.ndarray], list[float]]:
+    ) -> tuple[list[tuple[float, float]], list[float]]:
         # Even if tell_pending is False we add the point such that _fill_stack
         # will return new points, later we remove these points if needed.
         points = list(self._stack.keys())
@@ -810,7 +810,7 @@ class Learner2D(BaseLearner):
             return np.inf
         ip = self.interpolator(scaled=True) if real else self._interpolator_combined()
         losses = self.loss_per_triangle(ip)
-        return losses.max()
+        return float(np.max(losses))
 
     def remove_unfinished(self) -> None:
         self.pending_points = set()
@@ -819,7 +819,7 @@ class Learner2D(BaseLearner):
             if p not in self.data:
                 self._stack[p] = np.inf
 
-    def plot(self, n=None, tri_alpha=0.0):
+    def plot(self, n: int | None = None, tri_alpha: float = 0.0) -> Any:
         r"""Plot the Learner2D's current state.
 
         This plot function interpolates the data on a regular grid.
@@ -850,12 +850,12 @@ class Learner2D(BaseLearner):
         vector *cannot* be used with the live_plotting functionality.
         """
         hv = ensure_holoviews()
-        x, y = self.bounds
-        lbrt = x[0], y[0], x[1], y[1]
+        (xmin, xmax), (ymin, ymax) = self.bounds
+        lbrt = xmin, ymin, xmax, ymax
 
         if len(self.data) >= 4:
             ip = self.interpolator(scaled=True)
-            x, y, z = self.interpolated_on_grid(n)
+            _, _, z = self.interpolated_on_grid(n)
 
             if self.vdim > 1:
                 ims = {
@@ -884,10 +884,10 @@ class Learner2D(BaseLearner):
             line_width=0.5, alpha=tri_alpha, tools=[]
         )
 
-    def _get_data(self) -> dict[tuple[float, float], Float | np.ndarray]:
+    def _get_data(self):
         return self.data
 
-    def _set_data(self, data: dict[tuple[float, float], Float | np.ndarray]) -> None:
+    def _set_data(self, data) -> None:
         self.data = data
         # Remove points from stack if they already exist
         for point in copy(self._stack):
@@ -906,6 +906,6 @@ class Learner2D(BaseLearner):
     def __setstate__(self, state):
         function, bounds, loss_per_triangle, _stack, data = state
         function = cloudpickle.loads(function)
-        self.__init__(function, bounds, loss_per_triangle)
+        type(self).__init__(self, function, bounds, loss_per_triangle)
         self._set_data(data)
         self._stack = _stack

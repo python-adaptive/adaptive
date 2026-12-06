@@ -1,3 +1,4 @@
+from adaptive import types as types
 from adaptive._version import __version__
 from adaptive.learner import (
     AverageLearner,
@@ -19,7 +20,7 @@ from adaptive.notebook_integration import (
 )
 from adaptive.runner import AsyncRunner, BlockingRunner, Runner
 
-from adaptive import learner, runner, utils  # isort:skip
+from adaptive import learner, notebook_integration, runner, utils  # isort:skip
 
 __all__ = [
     "learner",
@@ -46,4 +47,4 @@ __all__ = [
 ]
 
 # to avoid confusion with `notebook_extension`
-del notebook_integration  # type: ignore[name-defined] # noqa: F821
+del notebook_integration

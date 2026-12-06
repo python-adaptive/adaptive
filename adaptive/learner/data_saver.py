@@ -3,13 +3,13 @@ from __future__ import annotations
 import functools
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Generic
 
-from adaptive.learner.base_learner import BaseLearner, LearnerType
+from adaptive.learner.base_learner import BaseLearner, DataFrame, LearnerType
 from adaptive.utils import copy_docstring_from
 
 try:
-    import pandas
+    import pandas  # noqa: F401
 
     with_pandas = True
 
@@ -21,7 +21,7 @@ def _to_key(x):
     return tuple(x.values) if x.values.size > 1 else x.item()
 
 
-class DataSaver(BaseLearner):
+class DataSaver(BaseLearner, Generic[LearnerType]):
     """Save extra data associated with the values that need to be learned.
 
     Parameters
@@ -47,16 +47,16 @@ class DataSaver(BaseLearner):
         self.function = learner.function
         self.arg_picker = arg_picker
 
-    def new(self) -> DataSaver:
+    def new(self) -> DataSaver[BaseLearner]:
         """Return a new `DataSaver` with the same `arg_picker` and `learner`."""
         return DataSaver(self.learner.new(), self.arg_picker)
 
     @copy_docstring_from(BaseLearner.ask)
-    def ask(self, *args, **kwargs):
+    def ask(self, *args: Any, **kwargs: Any) -> tuple[list[Any], list[float]]:
         return self.learner.ask(*args, **kwargs)
 
     @copy_docstring_from(BaseLearner.loss)
-    def loss(self, *args, **kwargs):
+    def loss(self, *args: Any, **kwargs: Any) -> float:
         return self.learner.loss(*args, **kwargs)
 
     @copy_docstring_from(BaseLearner.remove_unfinished)
@@ -76,13 +76,13 @@ class DataSaver(BaseLearner):
     def tell_pending(self, x: Any) -> None:
         self.learner.tell_pending(x)
 
-    def to_dataframe(  # type: ignore[override]
+    def to_dataframe(
         self,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         extra_data_name: str = "extra_data",
         **kwargs: Any,
-    ) -> pandas.DataFrame:
+    ) -> DataFrame:
         """Return the data as a concatenated `pandas.DataFrame` from child learners.
 
         Parameters
@@ -114,9 +114,9 @@ class DataSaver(BaseLearner):
         ]
         return df
 
-    def load_dataframe(  # type: ignore[override]
+    def load_dataframe(
         self,
-        df: pandas.DataFrame,
+        df: DataFrame,
         with_default_function_args: bool = True,
         function_prefix: str = "function.",
         extra_data_name: str = "extra_data",
@@ -162,7 +162,7 @@ class DataSaver(BaseLearner):
         self.learner._set_data(learner_data)
 
     def __getstate__(self) -> tuple[LearnerType, Callable, OrderedDict]:
-        return (  # type: ignore[return-value]
+        return (
             self.learner,
             self.arg_picker,
             self.extra_data,
@@ -170,7 +170,7 @@ class DataSaver(BaseLearner):
 
     def __setstate__(self, state: tuple[LearnerType, Callable, OrderedDict]) -> None:
         learner, arg_picker, extra_data = state
-        self.__init__(learner, arg_picker)  # type: ignore[misc]
+        type(self).__init__(self, learner, arg_picker)
         self.extra_data = extra_data
 
     @copy_docstring_from(BaseLearner.save)

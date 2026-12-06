@@ -23,7 +23,10 @@ repos:
         args: ["ruff", "--fix", "--ignore=E402,B018,F704"]
         additional_dependencies: [jupytext, ruff]
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: "v1.15.0"
+    rev: "v2.4.1"
     hooks:
       - id: mypy
-        exclude: ipynb_filter.py
+        files: ^adaptive/
+        additional_dependencies: [numpy]
+        args: [adaptive]
+        pass_filenames: false
