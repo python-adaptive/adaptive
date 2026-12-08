@@ -169,7 +169,7 @@ class SequentialExecutor(concurrent.Executor):
         return fut
 
     def map(self, fn, *iterable, timeout=None, chunksize=1):
-        return map(fn, iterable)
+        return map(fn, *iterable)
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         pass
