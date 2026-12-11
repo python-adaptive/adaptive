@@ -13,491 +13,416 @@ kernelspec:
 
 # Benchmarks
 
-Adaptive sampling is a powerful technique for approximating functions with varying degrees of complexity across their domain.
-This approach is particularly useful for functions with sharp features or rapid changes, as it focuses on calculating more points around those areas.
-By concentrating points where they are needed most, adaptive sampling can provide an accurate representation of the function with fewer points compared to uniform sampling.
-This results in both faster convergence and a more accurate representation of the function.
+At the same number of function evaluations, how closely do adaptive and uniform samples reconstruct a function by linear interpolation?
 
-On this benchmark showcase, we will explore the effectiveness of adaptive sampling for various 1D and 2D functions, including sharp peaks, Gaussian, sinusoidal, exponential decay, and Lorentzian functions.
-We will also present benchmarking results to highlight the advantages (and disadvantages) of adaptive sampling over uniform sampling in terms of an error ratio, which is the ratio of uniform error to learner error (see the note about the error below).
+Every method in a comparison gets exactly $N$ training evaluations, including the domain endpoints or corners. A vectorized call at $k$ points counts as $k$ evaluations.
 
-Look below where we demonstrate the use of the adaptive package to perform adaptive sampling and visualize the results.
-By the end of this benchmarking showcase, you should better understand of the benefits of adaptive sampling and in which cases you could to apply this technique to your own simulations or functions.
+We score each scalar interpolant against the analytic function on the **same separate uniform grid of cell midpoints**. The score is root mean squared error (RMSE), $\sqrt{\operatorname{mean}[(\hat{f} - f)^2]}$, in units of the function output. The reference evaluations do not inform sampling and do not count toward $N$. This finite grid estimates error over the domain; it is not an error bound and can miss features finer than its spacing. We compare evaluation counts, not wall time or learner overhead.
 
-!!! note "Note on error estimates"
-    The error is estimated using the L1 norm of the difference between the true function values and the interpolated values. Here's a step-by-step explanation of how the error is calculated:
+```{code-cell} ipython3
+:tags: [hide-input]
 
-    1. For each benchmark function, two learners are created: the adaptive learner and a homogeneous learner. The adaptive learner uses adaptive sampling, while the homogeneous learner uses a uniform grid of points.
+from functools import partial
 
-    2. After the adaptive learning is complete, the error is calculated by comparing the interpolated values obtained from the adaptive learner to the true function values evaluated at the points used by the homogeneous learner.
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from IPython.display import Markdown, display
+from scipy.interpolate import LinearNDInterpolator
 
-    3. To calculate the error, the L1 norm is used. The L1 norm represents the average of the absolute differences between the true function values and the interpolated values. Specifically, it is calculated as the square root of the mean of the squared differences between the true function values and the interpolated values.
+import adaptive
+from adaptive.learner.learner1D import curvature_loss_function
 
-    Note that the choice of the L1 norm is somewhat arbitrary.
-    **Please judge the results for yourself by looking at the plots** and observe the significantly better function approximation obtained by the adaptive learner.
 
-!!! warning "Note on benchmark functions"
-    The benchmark functions used in this tutorial are analytical and cheap to evaluate.
-    In real-world applications ([see the gallery](gallery.md)), adaptive sampling is often more beneficial for expensive simulations where function evaluations are computationally demanding or time-consuming.
+def midpoints(bounds, n):
+    lo, hi = bounds
+    return lo + (np.arange(n) + 0.5) * ((hi - lo) / n)
+
+
+def rmse(prediction, truth):
+    assert prediction.shape == truth.shape and truth.ndim == 1
+    error = np.sqrt(np.mean((prediction - truth) ** 2))
+    assert np.isfinite(error)
+    return error
+
+
+def show_scores(rows, columns):
+    with pd.option_context("display.float_format", "{:.4g}".format):
+        display(pd.DataFrame(rows, columns=columns).set_index("Function"))
+```
 
 ## Benchmarks 1D
 
-```{code-cell} ipython3
-:tags: [hide-cell]
+Uniform sampling knows the budget in advance and lays out an endpoint-inclusive `linspace` for each $N$. In contrast, [`Learner1D`][adaptive.Learner1D] chooses points sequentially and can be stopped or resumed without discarding earlier samples. Its default loss balances the lengths of segments in scaled $(x, f(x))$ coordinates, not their interpolation errors. We also try [`curvature_loss_function()`][adaptive.learner.learner1D.curvature_loss_function], which uses neighboring samples to give more weight to bends in the curve.
 
-from __future__ import annotations
+### A narrow peak at 128 locations
 
-import itertools
+The function is a straight line plus a unit-height peak with half-width $a = 0.01$. A training sample within $\pm a$ of the center counts as a **hit**: the peak contributes at least half its height above the line there. A hit measures discovery, not reconstruction accuracy.
 
-import holoviews as hv
-import numpy as np
-import pandas as pd
-from scipy.interpolate import interp1d
-
-import adaptive
-
-adaptive.notebook_extension(_inline_js=False)
-
-benchmarks = {}
-benchmarks_2d = {}
-
-
-def homogeneous_learner(learner):
-    if isinstance(learner, adaptive.Learner1D):
-        xs = np.linspace(*learner.bounds, learner.npoints)
-        homo_learner = adaptive.Learner1D(learner.function, learner.bounds)
-        homo_learner.tell_many(xs, learner.function(xs))
-    else:
-        homo_learner = adaptive.Learner2D(learner.function, bounds=learner.bounds)
-        n = int(learner.npoints**0.5)
-        xs, ys = (np.linspace(*bounds, n) for bounds in learner.bounds)
-        xys = list(itertools.product(xs, ys))
-        zs = map(homo_learner.function, xys)
-        homo_learner.tell_many(xys, zs)
-    return homo_learner
-
-
-def plot(learner, other_learner):
-    if isinstance(learner, adaptive.Learner1D):
-        return learner.plot() + other_learner.plot()
-    else:
-        n = int(learner.npoints**0.5)
-        return (
-            (
-                other_learner.plot(n).relabel("Homogeneous grid")
-                + learner.plot().relabel("With adaptive")
-                + other_learner.plot(n, tri_alpha=0.4)
-                + learner.plot(tri_alpha=0.4)
-            )
-            .cols(2)
-            .options(hv.opts.EdgePaths(color="w"))
-        )
-
-
-def err(ys, ys_other):
-    abserr = np.abs(ys - ys_other)
-    return np.average(abserr**2) ** 0.5
-
-
-def l1_norm_error(learner, other_learner):
-    if isinstance(learner, adaptive.Learner1D):
-        ys_interp = interp1d(*learner.to_numpy().T)
-        xs, _ = other_learner.to_numpy().T
-        ys = ys_interp(xs)  # interpolate the other learner's points
-        _, ys_other = other_learner.to_numpy().T
-        return err(ys, ys_other)
-    else:
-        xys = other_learner.to_numpy()[:, :2]
-        zs = learner.function(xys.T)
-        interpolator = learner.interpolator()
-        zs_interp = interpolator(xys)
-        # Compute the L1 norm error between the true function and the interpolator
-        return err(zs_interp, zs)
-
-
-def run_and_plot(learner, **goal):
-    adaptive.runner.simple(learner, **goal)
-    homo_learner = homogeneous_learner(learner)
-    bms = benchmarks if isinstance(learner, adaptive.Learner1D) else benchmarks_2d
-    bm = {
-        "npoints": learner.npoints,
-        "error": l1_norm_error(learner, homo_learner),
-        "uniform_error": l1_norm_error(homo_learner, learner),
-    }
-    bm["error_ratio"] = bm["uniform_error"] / bm["error"]
-    bms[learner.function.__name__] = bm
-    display(pd.DataFrame([bm]))  # noqa: F821
-    return plot(learner, homo_learner).relabel(
-        f"{learner.function.__name__} function with {learner.npoints} points"
-    )
-
-
-def to_df(benchmarks):
-    df = pd.DataFrame(benchmarks).T
-    df.sort_values("error_ratio", ascending=False, inplace=True)
-    return df
-
-
-def plot_benchmarks(df, max_ratio: float = 1000, *, log_scale: bool = True):
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    df_hist = df.copy()
-
-    # Replace infinite values with 1000
-    df_hist.loc[np.isinf(df_hist.error_ratio), "error_ratio"] = max_ratio
-
-    # Convert the DataFrame index (function names) into a column
-    df_hist.reset_index(inplace=True)
-    df_hist.rename(columns={"index": "function_name"}, inplace=True)
-
-    # Create a list of colors based on the error_ratio values
-    bar_colors = ["green" if x > 1 else "red" for x in df_hist["error_ratio"]]
-
-    # Create the bar chart
-    plt.figure(figsize=(12, 6))
-    plt.bar(df_hist["function_name"], df_hist["error_ratio"], color=bar_colors)
-
-    # Add a dashed horizontal line at 1
-    plt.axhline(y=1, linestyle="--", color="gray", linewidth=1)
-
-    if log_scale:
-        # Set the y-axis to log scale
-        plt.yscale("log")
-
-    # Customize the plot
-    plt.xlabel("Function Name")
-    plt.ylabel("Error Ratio (uniform Error / Learner Error)")
-    plt.title("Error Ratio Comparison for Different Functions")
-    plt.xticks(rotation=45)
-
-    # Show the plot
-    plt.show()
-```
-
-1.   **Sharp peak function**:
-
-In the case of the sharp peak function, adaptive sampling performs very well because it can capture the peak by calculating more points around it, while still accurately representing the smoother regions of the function with fewer points.
+Each method samples the same 128 functions, one per seeded center, without being told the center. At each checkpoint we advance the same two learners with `adaptive.runner.simple`, but rebuild the uniform grid for that budget. All RMSE scores in 1D use 16,384 reference midpoints per domain.
 
 ```{code-cell} ipython3
+a = 0.01
+peak_bounds = (-1, 1)
+offsets = np.random.default_rng(42).uniform(-0.5, 0.5, 128)
+budgets = [8, 12, 16, 24, 34, 48, 64, 96, 128, 160, 192, 224, 256]
+
+
 def peak(x, offset=0.123):
-    a = 0.01
     return x + a**2 / (a**2 + (x - offset) ** 2)
-
-
-learner = adaptive.Learner1D(peak, bounds=(-1, 1))
-run_and_plot(learner, loss_goal=0.1)
 ```
 
-2.  **Gaussian function**:
+```{code-cell} ipython3
+:tags: [hide-input]
 
-For smoother functions, like the Gaussian function, adaptive sampling may not provide a significant advantage over uniform sampling.
-Nonetheless, the algorithm still focuses on areas of the function that have more rapid changes, but the improvement over uniform sampling might be less noticeable.
+methods = ("Uniform", "Default loss", "Curvature loss")
+colors = ("#555555", "#0072B2", "#D55E00")
+styles = ("--", "-", "-.")
+ref_1d = 16_384
+
+
+def samples_1d(f, bounds, budgets):
+    learners = [
+        adaptive.Learner1D(f, bounds),
+        adaptive.Learner1D(f, bounds, loss_per_interval=curvature_loss_function()),
+    ]
+    for n in budgets:
+        x = np.linspace(*bounds, n)
+        samples = [(x, f(x))]
+        for learner in learners:
+            adaptive.runner.simple(learner, npoints_goal=n)
+            samples.append(learner.to_numpy().T)
+        assert all(len(xs) == len(ys) == n for xs, ys in samples)
+        yield samples
+
+
+def peak_hit(x, offset):
+    return np.any(np.abs(x - offset) <= a)
+
+
+errors = np.empty((len(methods), len(budgets), len(offsets)))
+hits = np.empty(errors.shape, dtype=bool)
+x_ref = midpoints(peak_bounds, ref_1d)
+for trial, offset in enumerate(offsets):
+    f = partial(peak, offset=offset)
+    truth = f(x_ref)
+    for j, samples in enumerate(samples_1d(f, peak_bounds, budgets)):
+        for i, (x, y) in enumerate(samples):
+            errors[i, j, trial] = rmse(np.interp(x_ref, x, y), truth)
+            hits[i, j, trial] = peak_hit(x, offset)
+```
+
+The upper panel shows the median RMSE and the 10th–90th percentiles across centers (not confidence intervals). The lower panel counts the fraction of centers hit at each budget. For the non-nested uniform grids, a hit at one budget need not carry over to the next.
 
 ```{code-cell} ipython3
-def gaussian(x, mu=0, sigma=0.5):
-    return (1 / np.sqrt(2 * np.pi * sigma**2)) * np.exp(
-        -((x - mu) ** 2) / (2 * sigma**2)
+:tags: [hide-input]
+
+target = 0.01
+fig, (ax_error, ax_hit) = plt.subplots(
+    2, 1, sharex=True, figsize=(7.2, 5.2), layout="constrained"
+)
+for i, (method, color, style) in enumerate(zip(methods, colors, styles)):
+    low, median, high = np.quantile(errors[i], [0.1, 0.5, 0.9], axis=-1)
+    ax_error.fill_between(budgets, low, high, color=color, alpha=0.13)
+    ax_error.plot(budgets, median, style, color=color, marker=".", label=method)
+    ax_hit.plot(budgets, 100 * hits[i].mean(axis=-1), style, color=color, marker=".")
+ax_error.axhline(target, color="0.45", linestyle=":", linewidth=1)
+ax_error.set(yscale="log", ylabel="RMSE (function units)")
+fig.legend(loc="outside upper center", ncols=3, frameon=False)
+ax_hit.set_xscale("log", base=2)
+ticks = [8, 16, 34, 64, 128, 256]
+ax_hit.set_xticks(ticks, labels=ticks)
+ax_hit.set(xlabel="Training evaluations (N)", ylabel="Centers hit (%)", ylim=(-3, 103))
+for ax in (ax_error, ax_hit):
+    ax.grid(axis="y", alpha=0.25)
+plt.show()
+```
+
+How many evaluations suffice on this family? The table gives the **first tested** $N$ at which at least 90% of the centers had RMSE at or below 0.01 (the dotted line). This is an empirical result for these centers and this particular peak width, not a minimum over all budgets or a guarantee for new functions.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+rows = []
+for method, rates in zip(methods, (errors <= target).mean(axis=-1)):
+    first = next((n for n, rate in zip(budgets, rates) if rate >= 0.9), "Not reached")
+    rows.append((method, first))
+pd.DataFrame(rows, columns=["Method", "First tested N"]).set_index("Method")
+```
+
+### What if the learner does not see the peak?
+
+As a separate check, stop the default learner by its internal loss rather than by an evaluation budget. A small loss says something about the **observed** segments, not what lies between them.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+misses = 0
+for offset in offsets:
+    learner = adaptive.Learner1D(partial(peak, offset=offset), peak_bounds)
+    adaptive.runner.simple(learner, loss_goal=0.1)
+    misses += not peak_hit(learner.to_numpy()[:, 0], offset)
+display(
+    Markdown(
+        f"> **Warning:** At `loss_goal=0.1`, the default learner stopped without a "
+        f"peak hit for **{misses} of {len(offsets)} centers**. "
+        "Reaching the target did not guarantee discovery."
     )
-
-
-learner = adaptive.Learner1D(gaussian, bounds=(-5, 5))
-run_and_plot(learner, loss_goal=0.1)
+)
 ```
 
-3.  **Sinusoidal function**:
-
-The sinusoidal function is another example of a smoother function where adaptive sampling doesn't provide a substantial advantage over uniform sampling.
+The peak above has tails that can influence sampling even before a hit. To see what changes without those hints, use a smooth compact bump on the same straight line with the same centers, height and half-width. Its support radius is $a\sqrt{1 + 1/\log 2}$ so that it falls to half height at distance $a$. Outside that support the samples look exactly like the background line. Here are the hit counts (out of 128 centers) at $N=34$ for both shapes.
 
 ```{code-cell} ipython3
-def sinusoidal(x, amplitude=1, frequency=1, phase=0):
-    return amplitude * np.sin(frequency * x + phase)
+:tags: [hide-input]
+
+def bump(x, amplitude=1, center=0, radius=0.5):
+    z = (np.asarray(x) - center) / radius
+    inside = np.abs(z) < 1
+    value = np.zeros_like(z)
+    value[inside] = amplitude * np.exp(-1 / (1 - z[inside] ** 2))
+    return value.item() if value.ndim == 0 else value
 
 
-learner = adaptive.Learner1D(sinusoidal, bounds=(-2 * np.pi, 2 * np.pi))
-run_and_plot(learner, loss_goal=0.1)
+def compact_peak(x, offset):
+    radius = a * np.sqrt(1 + 1 / np.log(2))
+    return x + bump(x, amplitude=np.e, center=offset, radius=radius)
+
+
+control_n = 34
+control_hits = np.zeros(len(methods), dtype=int)
+for offset in offsets:
+    f = partial(compact_peak, offset=offset)
+    (samples,) = samples_1d(f, peak_bounds, [control_n])
+    control_hits += [peak_hit(x, offset) for x, _ in samples]
+tailed_hits = hits[:, budgets.index(control_n)].sum(axis=-1)
+pd.DataFrame(
+    {"Peak with tails": tailed_hits, "Compact peak": control_hits},
+    index=pd.Index(methods, name="Method"),
+)
 ```
 
-4.  **Exponential decay function**:
+Uniform sampling hits the same centers because its sample locations do not depend on the values. The learners, particularly curvature loss, hit fewer compact peaks than tailed peaks at this budget.
 
-Adaptive sampling can be useful for the exponential decay function, as it focuses on the steeper part of the curve and allocates fewer points to the flatter region.
+### Nine fixed examples
 
-```{code-cell} ipython3
-def exponential_decay(x, tau=1):
-    return np.exp(-x / tau)
-
-
-learner = adaptive.Learner1D(exponential_decay, bounds=(0, 5))
-run_and_plot(learner, loss_goal=0.1)
-```
-
-5.  **Lorentzian function**:
-
-The Lorentzian function is another example of a function with a sharp peak.
-Adaptive sampling performs well in this case, as it concentrates points around the peak while calculating fewer points to the smoother regions of the function.
+These single functions show different interpolation problems at $N=34$ ($N=20$ for the step). Compare raw RMSE **within** a row: domains and output scales differ. In particular, the single peak at $x=0.123$ is close to the midpoint-refinement location $x=0.125$. That alignment is not representative of all 128 centers. Centered features, especially those at zero, can also favor sampling patterns that happen to include the center.
 
 ```{code-cell} ipython3
-def lorentzian(x, x0=0, gamma=0.3):
-    return (1 / np.pi) * (gamma / 2) / ((x - x0) ** 2 + (gamma / 2) ** 2)
+:tags: [hide-input]
+
+def gaussian(x):
+    sigma = 0.5
+    return np.exp(-x**2 / (2 * sigma**2)) / np.sqrt(2 * np.pi * sigma**2)
 
 
-learner = adaptive.Learner1D(lorentzian, bounds=(-5, 5))
-run_and_plot(learner, loss_goal=0.1)
-```
+def exponential_decay(x):
+    return np.exp(-x)
 
-6.  **Sinc function**:
 
-The sinc function has oscillatory behavior with varying amplitude.
-Adaptive sampling is helpful in this case, as it can allocate more points around the oscillations, effectively capturing the shape of the function.
+def lorentzian(x):
+    half_width = 0.15
+    return (1 / np.pi) * half_width / (x**2 + half_width**2)
 
-```{code-cell} ipython3
+
 def sinc(x):
     return np.sinc(x / np.pi)
 
 
-learner = adaptive.Learner1D(sinc, bounds=(-10, 10))
-run_and_plot(learner, loss_goal=0.1)
+def step(x):
+    return np.heaviside(x, 0.5)
+
+
+def damped_oscillation(x):
+    return np.exp(-0.1 * x) * np.sin(x)
+
+
+def exact_step_rmse(x, y):
+    # Split at the jump, then integrate the square of each linear residual exactly.
+    edges = np.union1d(x, [0])
+    values = np.interp(edges, x, y)
+    truth = edges[1:] > 0
+    left, right = values[:-1] - truth, values[1:] - truth
+    squared = (left**2 + left * right + right**2) / 3
+    return np.sqrt(np.average(squared, weights=np.diff(edges)))
+
+
+examples_1d = [
+    ("Sharp peak", peak, peak_bounds),
+    ("Gaussian", gaussian, (-5, 5)),
+    ("Sinusoidal", np.sin, (-2 * np.pi, 2 * np.pi)),
+    ("Exponential decay", exponential_decay, (0, 5)),
+    ("Lorentzian", lorentzian, (-5, 5)),
+    ("Sinc", sinc, (-10, 10)),
+    ("Step (Heaviside)", step, (-5, 5)),
+    ("Damped oscillation", damped_oscillation, (-10, 10)),
+    ("Bump (compact support)", bump, (-5, 5)),
+]
+rows, curves = [], {}
+for name, f, bounds in examples_1d:
+    n = 20 if f is step else 34
+    (samples,) = samples_1d(f, bounds, [n])
+    x_ref = midpoints(bounds, ref_1d)
+    truth = f(x_ref)
+    scores = [rmse(np.interp(x_ref, x, y), truth) for x, y in samples]
+    if f is step:
+        exact = [exact_step_rmse(x, y) for x, y in samples]
+        assert min(exact) > 0 and np.allclose(scores, exact, rtol=0.002, atol=0)
+    rows.append((name, f"[{bounds[0]:.4g}, {bounds[1]:.4g}]", n, *scores))
+    curves[name] = (x_ref, truth, samples)
+show_scores(rows, ["Function", "Bounds (approx.)", "N", *methods])
 ```
 
-7.  **Step function (Heaviside)**:
-
-In the case of the step function, adaptive sampling efficiently allocates more points around the discontinuity, providing an accurate representation of the function.
+The dots mark training samples. The sharp peak zoom shows what the uniform grid missed in that particular alignment. For the sinusoidal function, uniform sampling gives lower RMSE than either learner at this budget. The step has a jump that linear interpolation can only smear over a finite interval. We check its nonzero scores against RMSE computed by integrating the squared residual exactly on each piece.
 
 ```{code-cell} ipython3
-import numpy as np
+:tags: [hide-input]
 
-
-def step(x, x0=0):
-    return np.heaviside(x - x0, 0.5)
-
-
-learner = adaptive.Learner1D(step, bounds=(-5, 5))
-run_and_plot(learner, npoints_goal=20)
-```
-
-8.  **Damped oscillation function**:
-
-The damped oscillation function has both oscillatory behavior and a decay component.
-Adaptive sampling can effectively capture the behavior of this function, calculating more points around the oscillations while using fewer points in the smoother regions.
-
-```{code-cell} ipython3
-def damped_oscillation(x, a=1, omega=1, gamma=0.1):
-    return a * np.exp(-gamma * x) * np.sin(omega * x)
-
-
-learner = adaptive.Learner1D(damped_oscillation, bounds=(-10, 10))
-run_and_plot(learner, loss_goal=0.1)
-```
-
-9.  **Bump function (smooth function with compact support)**:
-
-For the bump function, adaptive sampling concentrates points around the region of the bump, efficiently capturing its shape and calculating fewer points in the flatter regions.
-
-```{code-cell} ipython3
-def bump(x, a=1, x0=0, s=0.5):
-    z = (x - x0) / s
-    return np.where(np.abs(z) < 1, a * np.exp(-1 / (1 - z**2)), 0)
-
-
-learner = adaptive.Learner1D(bump, bounds=(-5, 5))
-run_and_plot(learner, loss_goal=0.1)
-```
-
-### Results
-
-+++
-
-In summary, adaptive sampling is a powerful approach for approximating functions with sharp features or varying degrees of complexity across their domain.
-It can efficiently allocate points where they are needed most, providing an accurate representation of the function while reducing the total number of points required.
-For smoother functions, adaptive sampling still focuses on areas with more rapid changes but may not provide significant advantages over uniform sampling.
-
-```{code-cell} ipython3
-df = to_df(benchmarks)
-df
-```
-
-```{code-cell} ipython3
-plot_benchmarks(df)
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), layout="constrained")
+for ax, name in zip(axes, ("Sharp peak", "Sinusoidal")):
+    x_ref, truth, samples = curves[name]
+    ax.plot(x_ref, truth, color="black", linewidth=1, label="Analytic truth")
+    for (x, y), method, color, style in zip(samples, methods, colors, styles):
+        ax.plot(x, y, style, color=color, linewidth=1, marker=".", label=method)
+    ax.set(title=name, xlabel="x", ylabel="f(x)")
+axes[0].set(xlim=(0.02, 0.22), title="Sharp peak (zoom)")
+fig.legend(
+    *axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=4, frameon=False
+)
+plt.show()
 ```
 
 ## Benchmarks 2D
 
-+++
-
-1. **Sharp ring**:
-
-This function has a ring structure in 2D.
+Here a $32 \times 32$ uniform grid and the default [`Learner2D`][adaptive.Learner2D] both get $N = 1024$ evaluations. We triangulate each set of samples with SciPy's `LinearNDInterpolator` in the original $(x, y)$ coordinates, using the same piecewise-linear interpolation rule for both. We score both on the same $1000 \times 1000$ midpoint grid per domain. On the steep ramp, the grid places 50 columns across the ramp strip; its jumps at the edges still make the score sensitive to resolution.
 
 ```{code-cell} ipython3
-def ring(xy, a=0.2):
+:tags: [hide-input]
+
+def ring(xy):
     x, y = xy
-    return x + np.exp(-((x**2 + y**2 - 0.75**2) ** 2) / a**4)
+    return x + np.exp(-((x**2 + y**2 - 0.75**2) ** 2) / 0.2**4)
 
 
-learner = adaptive.Learner2D(ring, bounds=[(-1, 1), (-1, 1)])
-run_and_plot(learner, npoints_goal=1000)
-```
-
-1.  **Gaussian surface**:
-The Gaussian surface is a smooth, bell-shaped function in 2D.
-It has a peak at the mean (mu) and spreads out with increasing standard deviation (sigma).
-Adaptive sampling works well in this case because it can focus on the region around the peak where the function changes rapidly, while using fewer points in the flatter regions where the function changes slowly.
-
-```{code-cell} ipython3
-def gaussian_surface(xy, mu=(0, 0), sigma=(1, 1)):
+def gaussian_surface(xy):
     x, y = xy
-    mu_x, mu_y = mu
-    sigma_x, sigma_y = sigma
-    return (1 / (2 * np.pi * sigma_x * sigma_y)) * np.exp(
-        -((x - mu_x) ** 2 / (2 * sigma_x**2) + (y - mu_y) ** 2 / (2 * sigma_y**2))
-    )
+    return np.exp(-(x**2 + y**2) / 2) / (2 * np.pi)
 
 
-learner = adaptive.Learner2D(gaussian_surface, bounds=[(-5, 5), (-5, 5)])
-run_and_plot(learner, loss_goal=0.01)
-```
-
-2.  **Sinusoidal surface**:
-The sinusoidal surface is a product of two sinusoidal functions in the x and y directions.
-The surface has a regular pattern of peaks and valleys.
-Adaptive sampling works well in this case because it can adapt to the frequency of the sinusoidal pattern and allocate more points to areas with higher curvature, ensuring an accurate representation of the function.
-
-```{code-cell} ipython3
-def sinusoidal_surface(xy, amplitude=1, frequency=(0.3, 3)):
+def sinusoidal_surface(xy):
     x, y = xy
-    freq_x, freq_y = frequency
-    return amplitude * np.sin(freq_x * x) * np.sin(freq_y * y)
+    return np.sin(0.3 * x) * np.sin(3 * y)
 
 
-learner = adaptive.Learner2D(
-    sinusoidal_surface, bounds=[(-2 * np.pi, 2 * np.pi), (-2 * np.pi, 2 * np.pi)]
-)
-run_and_plot(learner, loss_goal=0.01)
-```
-
-```{code-cell} ipython3
-def circular_peak(xy, x0=0, y0=0, a=0.01):
+def circular_peak(xy):
     x, y = xy
-    r = np.sqrt((x - x0) ** 2 + (y - y0) ** 2)
-    return r + a**2 / (a**2 + r**2)
+    r = np.sqrt(x**2 + y**2)
+    return r + 0.01**2 / (0.01**2 + r**2)
 
 
-learner = adaptive.Learner2D(circular_peak, bounds=[(-1, 1), (-1, 1)])
-run_and_plot(learner, loss_goal=0.01)
-```
-
-4.  **Paraboloid**:
-
-The paraboloid is a smooth, curved surface defined by a quadratic function in the x and y directions.
-Adaptive sampling is less beneficial for this function compared to functions with sharp features, as the curvature is relatively constant across the entire surface.
-However, the adaptive algorithm can still provide a good representation of the paraboloid with fewer points than a uniform grid.
-
-```{code-cell} ipython3
-def paraboloid(xy, a=1, b=1):
+def paraboloid(xy):
     x, y = xy
-    return a * x**2 + b * y**2
+    return x**2 + y**2
 
 
-learner = adaptive.Learner2D(paraboloid, bounds=[(-5, 5), (-5, 5)])
-run_and_plot(learner, loss_goal=0.01)
-```
-
-5.  **Cross-shaped function**:
-
-This function has a cross-shaped structure in 2D.
-
-```{code-cell} ipython3
-def cross(xy, a=0.2):
+def cross(xy):
     x, y = xy
-    return np.exp(-(x**2 + y**2) / a**2) * (
+    return np.exp(-(x**2 + y**2) / 0.2**2) * (
         np.cos(4 * np.pi * x) + np.cos(4 * np.pi * y)
     )
 
 
-learner = adaptive.Learner2D(cross, bounds=[(-1, 1), (-1, 1)])
-run_and_plot(learner, npoints_goal=1000)
-```
-
-6.  **Mexican hat function (Ricker wavelet)**:
-
-This function has a central peak surrounded by a circular trough.
-
-```{code-cell} ipython3
-def mexican_hat(xy, a=1):
+def mexican_hat(xy):
     x, y = xy
     r2 = x**2 + y**2
-    return a * (1 - r2) * np.exp(-r2 / 2)
+    return (1 - r2) * np.exp(-r2 / 2)
 
 
-learner = adaptive.Learner2D(mexican_hat, bounds=[(-2, 2), (-2, 2)])
-run_and_plot(learner, npoints_goal=1000)
-```
-
-7.  **Saddle surface**:
-
-This function has a saddle shape with increasing curvature along the diagonal.
-
-```{code-cell} ipython3
-def saddle(xy, a=1, b=1):
+def saddle(xy):
     x, y = xy
-    return a * x**2 - b * y**2
+    return x**2 - y**2
 
 
-learner = adaptive.Learner2D(saddle, bounds=[(-2, 2), (-2, 2)])
-run_and_plot(learner, npoints_goal=1000)
-```
-
-8.  **Steep linear ramp**:
-
-This function has a steep linear ramp in a narrow region.
-
-```{code-cell} ipython3
-def steep_ramp(xy, width=0.1):
+def steep_ramp(xy):
     x, y = xy
-    result = np.where((-width / 2 < x) & (x < width / 2), 10 * x + y, y)
-    return result
+    return np.where(np.abs(x) < 0.05, 10 * x + y, y)
 
 
-learner = adaptive.Learner2D(steep_ramp, bounds=[(-1, 1), (-1, 1)])
-run_and_plot(learner, loss_goal=0.005)
-```
-
-9.  **Localized sharp peak**:
-
-This function has a sharp peak in a small localized area.
-
-```{code-cell} ipython3
-def localized_sharp_peak(xy, x0=0, y0=0, a=0.01):
+def localized_sharp_peak(xy):
     x, y = xy
-    r = np.sqrt((x - x0) ** 2 + (y - y0) ** 2)
-    return r + a**4 / (a**4 + r**4)
+    r = np.sqrt(x**2 + y**2)
+    return r + 0.01**4 / (0.01**4 + r**4)
 
 
-learner = adaptive.Learner2D(localized_sharp_peak, bounds=[(-1, 1), (-1, 1)])
-run_and_plot(learner, loss_goal=0.01)
-```
-
-10.  **Ridge function**:
-
-A function with a narrow ridge along the x-axis, which can be controlled by a parameter `b`.
-
-```{code-cell} ipython3
-def ridge_function(xy, b=100):
+def ridge_function(xy):
     x, y = xy
-    return np.exp(-b * y**2) * np.sin(x)
+    return np.exp(-100 * y**2) * np.sin(x)
 
 
-learner = adaptive.Learner2D(ridge_function, bounds=[(-2, 2), (-1, 1)])
-run_and_plot(learner, loss_goal=0.01)
+unit_box = ((-1, 1),) * 2
+examples_2d = [
+    ("Sharp ring", ring, unit_box),
+    ("Gaussian surface", gaussian_surface, ((-5, 5),) * 2),
+    ("Sinusoidal surface", sinusoidal_surface, ((-2 * np.pi, 2 * np.pi),) * 2),
+    ("Circular peak", circular_peak, unit_box),
+    ("Paraboloid", paraboloid, ((-5, 5),) * 2),
+    ("Cross-shaped function", cross, unit_box),
+    ("Mexican hat", mexican_hat, ((-2, 2),) * 2),
+    ("Saddle surface", saddle, ((-2, 2),) * 2),
+    ("Steep linear ramp", steep_ramp, unit_box),
+    ("Localized sharp peak", localized_sharp_peak, unit_box),
+    ("Ridge", ridge_function, ((-2, 2), (-1, 1))),
+]
 ```
 
-### Results
-
 ```{code-cell} ipython3
-df = to_df(benchmarks_2d)
-df[["npoints", "error_ratio"]]
+:tags: [hide-input]
+
+def xy_grid(x, y):
+    return np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2)
+
+
+side, ref_2d = 32, 1000
+n = side**2
+rows = []
+for name, f, bounds in examples_2d:
+    uniform = xy_grid(*(np.linspace(*b, side) for b in bounds))
+    learner = adaptive.Learner2D(f, bounds)
+    adaptive.runner.simple(learner, npoints_goal=n)
+    data = learner.to_numpy()
+    assert uniform.shape == (n, 2) and data.shape == (n, 3)
+
+    ref_xy = xy_grid(*(midpoints(b, ref_2d) for b in bounds))
+    truth = f(ref_xy.T)
+    predict_uniform = LinearNDInterpolator(uniform, f(uniform.T))(ref_xy)
+    predict_adaptive = LinearNDInterpolator(data[:, :2], data[:, 2])(ref_xy)
+    rows.append((name, n, rmse(predict_uniform, truth), rmse(predict_adaptive, truth)))
+    if f is ring:
+        ring_fields = [truth, predict_uniform, predict_adaptive]
+        ring_points = [None, uniform, data[:, :2]]
+show_scores(rows, ["Function", "N", "Uniform", "Adaptive"])
 ```
 
+For the ring, compare the reconstructions on the same color scale. The dots show where each method spent its evaluations. The learner resolves the narrow ring better at this budget, but concentrating points is not always helpful: the uniform grid has lower RMSE on the paraboloid and saddle.
+
 ```{code-cell} ipython3
-plot_benchmarks(df)
+:tags: [hide-input]
+
+fig, axes = plt.subplots(
+    1, 3, sharex=True, sharey=True, figsize=(7.2, 2.6), layout="constrained"
+)
+vmin, vmax = min(v.min() for v in ring_fields), max(v.max() for v in ring_fields)
+for ax, title, values, points in zip(
+    axes, ("Analytic truth", "Uniform", "Adaptive"), ring_fields, ring_points
+):
+    image = ax.imshow(
+        values.reshape(ref_2d, ref_2d), extent=(-1, 1, -1, 1),
+        origin="lower", vmin=vmin, vmax=vmax,
+    )
+    if points is not None:
+        ax.scatter(*points.T, s=1, color="white", alpha=0.38)
+    ax.set(title=title, xlabel="x", xticks=[-1, 0, 1], yticks=[-1, 0, 1])
+axes[0].set_ylabel("y")
+fig.colorbar(image, ax=axes, label="f(x, y)", shrink=0.8)
+plt.show()
 ```
