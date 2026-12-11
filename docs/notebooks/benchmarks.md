@@ -23,11 +23,12 @@ We score each scalar interpolant against the analytic function on the **same sep
 :tags: [hide-input]
 
 from functools import partial
+from io import BytesIO
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from IPython.display import Markdown, display
+from IPython.display import Image, Markdown, display
+from matplotlib.figure import Figure
 from scipy.interpolate import LinearNDInterpolator
 
 import adaptive
@@ -49,6 +50,13 @@ def rmse(prediction, truth):
 def show_scores(rows, columns):
     with pd.option_context("display.float_format", "{:.4g}".format):
         display(pd.DataFrame(rows, columns=columns).set_index("Function"))
+
+
+def show_figure(fig):
+    # Publish image data without relying on the kernel's Matplotlib backend.
+    with BytesIO() as png:
+        fig.savefig(png, format="png")
+        display(Image(data=png.getvalue()))
 ```
 
 ## Benchmarks 1D
@@ -118,9 +126,8 @@ The upper panel shows the median RMSE and the 10th–90th percentiles across cen
 :tags: [hide-input]
 
 target = 0.01
-fig, (ax_error, ax_hit) = plt.subplots(
-    2, 1, sharex=True, figsize=(7.2, 5.2), layout="constrained"
-)
+fig = Figure(figsize=(7.2, 5.2))
+ax_error, ax_hit = fig.subplots(2, 1, sharex=True)
 for i, (method, color, style) in enumerate(zip(methods, colors, styles)):
     low, median, high = np.quantile(errors[i], [0.1, 0.5, 0.9], axis=-1)
     ax_error.fill_between(budgets, low, high, color=color, alpha=0.13)
@@ -128,14 +135,15 @@ for i, (method, color, style) in enumerate(zip(methods, colors, styles)):
     ax_hit.plot(budgets, 100 * hits[i].mean(axis=-1), style, color=color, marker=".")
 ax_error.axhline(target, color="0.45", linestyle=":", linewidth=1)
 ax_error.set(yscale="log", ylabel="RMSE (function units)")
-fig.legend(loc="outside upper center", ncols=3, frameon=False)
 ax_hit.set_xscale("log", base=2)
 ticks = [8, 16, 34, 64, 128, 256]
 ax_hit.set_xticks(ticks, labels=ticks)
 ax_hit.set(xlabel="Training evaluations (N)", ylabel="Centers hit (%)", ylim=(-3, 103))
 for ax in (ax_error, ax_hit):
     ax.grid(axis="y", alpha=0.25)
-plt.show()
+fig.legend(loc="upper center", ncol=3, frameon=False)
+fig.tight_layout(rect=(0, 0, 1, 0.93))
+show_figure(fig)
 ```
 
 How many evaluations suffice on this family? The table gives the **first tested** $N$ at which at least 90% of the centers had RMSE at or below 0.01 (the dotted line). This is an empirical result for these centers and this particular peak width, not a minimum over all budgets or a guarantee for new functions.
@@ -278,7 +286,8 @@ The dots mark training samples. The sharp peak zoom shows what the uniform grid 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
-fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), layout="constrained")
+fig = Figure(figsize=(7.2, 2.9))
+axes = fig.subplots(1, 2)
 for ax, name in zip(axes, ("Sharp peak", "Sinusoidal")):
     x_ref, truth, samples = curves[name]
     ax.plot(x_ref, truth, color="black", linewidth=1, label="Analytic truth")
@@ -287,9 +296,10 @@ for ax, name in zip(axes, ("Sharp peak", "Sinusoidal")):
     ax.set(title=name, xlabel="x", ylabel="f(x)")
 axes[0].set(xlim=(0.02, 0.22), title="Sharp peak (zoom)")
 fig.legend(
-    *axes[0].get_legend_handles_labels(), loc="outside upper center", ncols=4, frameon=False
+    *axes[0].get_legend_handles_labels(), loc="upper center", ncol=4, frameon=False
 )
-plt.show()
+fig.tight_layout(rect=(0, 0, 1, 0.89))
+show_figure(fig)
 ```
 
 ## Benchmarks 2D
@@ -408,9 +418,8 @@ For the ring, compare the reconstructions on the same color scale. The dots show
 ```{code-cell} ipython3
 :tags: [hide-input]
 
-fig, axes = plt.subplots(
-    1, 3, sharex=True, sharey=True, figsize=(7.2, 2.6), layout="constrained"
-)
+fig = Figure(figsize=(7.2, 2.6), layout="constrained")
+axes = fig.subplots(1, 3, sharex=True, sharey=True)
 vmin, vmax = min(v.min() for v in ring_fields), max(v.max() for v in ring_fields)
 for ax, title, values, points in zip(
     axes, ("Analytic truth", "Uniform", "Adaptive"), ring_fields, ring_points
@@ -424,5 +433,5 @@ for ax, title, values, points in zip(
     ax.set(title=title, xlabel="x", xticks=[-1, 0, 1], yticks=[-1, 0, 1])
 axes[0].set_ylabel("y")
 fig.colorbar(image, ax=axes, label="f(x, y)", shrink=0.8)
-plt.show()
+show_figure(fig)
 ```
