@@ -55,7 +55,7 @@ def show_scores(rows, columns):
 def show_figure(fig):
     # Publish image data without relying on the kernel's Matplotlib backend.
     with BytesIO() as png:
-        fig.savefig(png, format="png")
+        fig.savefig(png, format="png", dpi=150)
         display(Image(data=png.getvalue()))
 ```
 
@@ -221,7 +221,7 @@ These single functions show different interpolation problems at $N=34$ ($N=20$ f
 
 def gaussian(x):
     sigma = 0.5
-    return np.exp(-x**2 / (2 * sigma**2)) / np.sqrt(2 * np.pi * sigma**2)
+    return np.exp(-(x**2) / (2 * sigma**2)) / np.sqrt(2 * np.pi * sigma**2)
 
 
 def exponential_decay(x):
@@ -295,6 +295,7 @@ for ax, name in zip(axes, ("Sharp peak", "Sinusoidal")):
         ax.plot(x, y, style, color=color, linewidth=1, marker=".", label=method)
     ax.set(title=name, xlabel="x", ylabel="f(x)")
 axes[0].set(xlim=(0.02, 0.22), title="Sharp peak (zoom)")
+axes[0].set_ylim(bottom=0)
 fig.legend(
     *axes[0].get_legend_handles_labels(), loc="upper center", ncol=4, frameon=False
 )
@@ -304,7 +305,7 @@ show_figure(fig)
 
 ## Benchmarks 2D
 
-Here a $32 \times 32$ uniform grid and the default [`Learner2D`][adaptive.Learner2D] both get $N = 1024$ evaluations. We triangulate each set of samples with SciPy's `LinearNDInterpolator` in the original $(x, y)$ coordinates, using the same piecewise-linear interpolation rule for both. We score both on the same $1000 \times 1000$ midpoint grid per domain. On the steep ramp, the grid places 50 columns across the ramp strip; its jumps at the edges still make the score sensitive to resolution.
+Here a $32 \times 32$ uniform grid and the default [`Learner2D`][adaptive.Learner2D] both get $N = 1024$ evaluations. To compare sample locations, we triangulate both sets with the same piecewise-linear interpolator, SciPy's `LinearNDInterpolator`, in the original $(x, y)$ coordinates rather than using `Learner2D`'s own rescaled triangulation. We score both on the same $1000 \times 1000$ midpoint grid per domain. On the steep ramp, the reference grid places 50 columns across the ramp strip; jumps at the strip edges still make the score sensitive to resolution.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -425,8 +426,11 @@ for ax, title, values, points in zip(
     axes, ("Analytic truth", "Uniform", "Adaptive"), ring_fields, ring_points
 ):
     image = ax.imshow(
-        values.reshape(ref_2d, ref_2d), extent=(-1, 1, -1, 1),
-        origin="lower", vmin=vmin, vmax=vmax,
+        values.reshape(ref_2d, ref_2d),
+        extent=(-1, 1, -1, 1),
+        origin="lower",
+        vmin=vmin,
+        vmax=vmax,
     )
     if points is not None:
         ax.scatter(*points.T, s=1, color="white", alpha=0.38)
