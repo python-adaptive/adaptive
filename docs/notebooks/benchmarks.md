@@ -160,16 +160,21 @@ pd.DataFrame(rows, columns=["Method", "First tested N"]).set_index("Method")
 
 ### What if the learner does not see the peak?
 
-As a separate check, stop the default learner by its internal loss rather than by an evaluation budget. A small loss says something about the **observed** segments, not what lies between them.
+As a separate check, stop the default learner by its internal loss rather than by an evaluation budget. A small loss says something about the **observed** segments, not what lies between them. If any runs miss, the close-up shows the first miss in seeded order, with dots marking the two training samples that bracket the peak.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 misses = 0
+first_miss = None
 for offset in offsets:
     learner = adaptive.Learner1D(partial(peak, offset=offset), peak_bounds)
     adaptive.runner.simple(learner, loss_goal=0.1)
-    misses += not peak_hit(learner.to_numpy()[:, 0], offset)
+    x, y = learner.to_numpy().T
+    if not peak_hit(x, offset):
+        misses += 1
+        if first_miss is None:
+            first_miss = (offset, x, y)
 display(
     Markdown(
         f"> **Warning:** At `loss_goal=0.1`, the default learner stopped without a "
@@ -177,6 +182,19 @@ display(
         "Reaching the target did not guarantee discovery."
     )
 )
+if first_miss is not None:
+    offset, x, y = first_miss
+    i = np.searchsorted(x, offset)
+    x, y = x[i - 1 : i + 1], y[i - 1 : i + 1]
+    close_up = x_ref[(x[0] <= x_ref) & (x_ref <= x[1])]
+    fig = Figure(figsize=(7.2, 2.6))
+    ax = fig.subplots()
+    ax.plot(close_up, peak(close_up, offset), color="black", lw=1, label="Analytic truth")
+    ax.plot(x, y, styles[1], color=colors[1], marker=".", label="Learner interpolant")
+    ax.set(xlabel="x", ylabel="f(x)")
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    show_figure(fig)
 ```
 
 The peak above has tails that can influence sampling even before a hit. To see what changes without those hints, use a smooth compact bump on the same straight line with the same centers, height and half-width. Its support radius is $a\sqrt{1 + 1/\log 2}$ so that it falls to half height at distance $a$. Outside that support the samples look exactly like the background line. Here are the hit counts (out of 128 centers) at $N=34$ for both shapes.
@@ -278,29 +296,41 @@ for name, f, bounds in examples_1d:
         assert min(exact) > 0 and np.allclose(scores, exact, rtol=0.002, atol=0)
     rows.append((name, f"[{bounds[0]:.4g}, {bounds[1]:.4g}]", n, *scores))
     curves[name] = (x_ref, truth, samples)
-show_scores(rows, ["Function", "Bounds (approx.)", "N", *methods])
 ```
 
-The dots mark training samples. The sharp peak zoom shows what the uniform grid missed in that particular alignment. For the sinusoidal function, uniform sampling gives lower RMSE than either learner at this budget. The step has a jump that linear interpolation can only smear over a finite interval. We check its nonzero scores against RMSE computed by integrating the squared residual exactly on each piece.
+The dots mark training samples. The sharp peak, Gaussian, Lorentzian, step, and compact bump panels zoom in on their features; scores still use the full domains. The sharp peak zoom shows what the uniform grid missed in that particular alignment. For the sinusoidal function, uniform sampling gives lower RMSE than either learner at this budget. The step has a jump that linear interpolation can only smear over a finite interval. We check its nonzero scores against RMSE computed by integrating the squared residual exactly on each piece.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
-fig = Figure(figsize=(7.2, 2.9))
-axes = fig.subplots(1, 2)
-for ax, name in zip(axes, ("Sharp peak", "Sinusoidal")):
-    x_ref, truth, samples = curves[name]
+zooms = {
+    "Gaussian": (-2, 2),
+    "Lorentzian": (-1, 1),
+    "Step (Heaviside)": (-1, 1),
+    "Bump (compact support)": (-1, 1),
+}
+fig = Figure(figsize=(7.2, 5.8))
+axes = fig.subplots(3, 3)
+for ax, (name, (x_ref, truth, samples)) in zip(axes.flat, curves.items()):
     ax.plot(x_ref, truth, color="black", linewidth=1, label="Analytic truth")
     for (x, y), method, color, style in zip(samples, methods, colors, styles):
         ax.plot(x, y, style, color=color, linewidth=1, marker=".", label=method)
-    ax.set(title=name, xlabel="x", ylabel="f(x)")
-axes[0].set(xlim=(0.02, 0.22), title="Sharp peak (zoom)")
-axes[0].set_ylim(bottom=0)
+    ax.set_title(name, fontsize=10)
+    ax.locator_params(nbins=4)
+    ax.tick_params(labelsize=8)
+    if name == "Sharp peak":
+        ax.set(xlim=(0.02, 0.22), ylim=(0, None))
+    elif name in zooms:
+        ax.set_xlim(zooms[name])
+fig.supxlabel("x", fontsize=10)
+fig.supylabel("f(x)", fontsize=10)
 fig.legend(
-    *axes[0].get_legend_handles_labels(), loc="upper center", ncol=4, frameon=False
+    *axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=4, frameon=False,
+    fontsize=9,
 )
-fig.tight_layout(rect=(0, 0, 1, 0.89))
+fig.tight_layout(rect=(0, 0, 1, 0.93))
 show_figure(fig)
+show_scores(rows, ["Function", "Bounds (approx.)", "N", *methods])
 ```
 
 ## Benchmarks 2D
