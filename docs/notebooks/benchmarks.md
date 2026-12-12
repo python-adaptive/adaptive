@@ -165,31 +165,30 @@ As a separate check, stop the default learner by its internal loss rather than b
 ```{code-cell} ipython3
 :tags: [hide-input]
 
-misses = 0
-first_miss = None
+misses = []
 for offset in offsets:
     learner = adaptive.Learner1D(partial(peak, offset=offset), peak_bounds)
     adaptive.runner.simple(learner, loss_goal=0.1)
     x, y = learner.to_numpy().T
     if not peak_hit(x, offset):
-        misses += 1
-        if first_miss is None:
-            first_miss = (offset, x, y)
+        misses.append((offset, x, y))
 display(
     Markdown(
         f"> **Warning:** At `loss_goal=0.1`, the default learner stopped without a "
-        f"peak hit for **{misses} of {len(offsets)} centers**. "
+        f"peak hit for **{len(misses)} of {len(offsets)} centers**. "
         "Reaching the target did not guarantee discovery."
     )
 )
-if first_miss is not None:
-    offset, x, y = first_miss
+if misses:
+    offset, x, y = misses[0]
     i = np.searchsorted(x, offset)
     x, y = x[i - 1 : i + 1], y[i - 1 : i + 1]
-    close_up = x_ref[(x[0] <= x_ref) & (x_ref <= x[1])]
+    close_up = np.linspace(*x, ref_1d)
     fig = Figure(figsize=(7.2, 2.6))
     ax = fig.subplots()
-    ax.plot(close_up, peak(close_up, offset), color="black", lw=1, label="Analytic truth")
+    ax.plot(
+        close_up, peak(close_up, offset), color="black", lw=1, label="Analytic truth"
+    )
     ax.plot(x, y, styles[1], color=colors[1], marker=".", label="Learner interpolant")
     ax.set(xlabel="x", ylabel="f(x)")
     ax.legend(frameon=False)
@@ -325,7 +324,10 @@ for ax, (name, (x_ref, truth, samples)) in zip(axes.flat, curves.items()):
 fig.supxlabel("x", fontsize=10)
 fig.supylabel("f(x)", fontsize=10)
 fig.legend(
-    *axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=4, frameon=False,
+    *axes[0, 0].get_legend_handles_labels(),
+    loc="upper center",
+    ncol=4,
+    frameon=False,
     fontsize=9,
 )
 fig.tight_layout(rect=(0, 0, 1, 0.93))
