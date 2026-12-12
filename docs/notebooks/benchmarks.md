@@ -283,7 +283,7 @@ examples_1d = [
     ("Damped oscillation", damped_oscillation, (-10, 10)),
     ("Bump (compact support)", bump, (-5, 5)),
 ]
-rows, curves = [], {}
+rows_1d, curves = [], {}
 for name, f, bounds in examples_1d:
     n = 20 if f is step else 34
     (samples,) = samples_1d(f, bounds, [n])
@@ -293,7 +293,7 @@ for name, f, bounds in examples_1d:
     if f is step:
         exact = [exact_step_rmse(x, y) for x, y in samples]
         assert min(exact) > 0 and np.allclose(scores, exact, rtol=0.002, atol=0)
-    rows.append((name, f"[{bounds[0]:.4g}, {bounds[1]:.4g}]", n, *scores))
+    rows_1d.append((name, f"[{bounds[0]:.4g}, {bounds[1]:.4g}]", n, *scores))
     curves[name] = (x_ref, truth, samples)
 ```
 
@@ -332,7 +332,7 @@ fig.legend(
 )
 fig.tight_layout(rect=(0, 0, 1, 0.93))
 show_figure(fig)
-show_scores(rows, ["Function", "Bounds (approx.)", "N", *methods])
+show_scores(rows_1d, ["Function", "Bounds (approx.)", "N", *methods])
 ```
 
 ## Benchmarks 2D
@@ -418,6 +418,8 @@ examples_2d = [
 ]
 ```
 
+Each row shows the analytic function and both reconstructions on the same color scale. The dots show where each method spent its evaluations. The learner resolves the narrow ring better at this budget, but concentrating points is not always helpful: the uniform grid has lower RMSE on the paraboloid and saddle.
+
 ```{code-cell} ipython3
 :tags: [hide-input]
 
@@ -440,34 +442,30 @@ for name, f, bounds in examples_2d:
     predict_uniform = LinearNDInterpolator(uniform, f(uniform.T))(ref_xy)
     predict_adaptive = LinearNDInterpolator(data[:, :2], data[:, 2])(ref_xy)
     rows.append((name, n, rmse(predict_uniform, truth), rmse(predict_adaptive, truth)))
-    if f is ring:
-        ring_fields = [truth, predict_uniform, predict_adaptive]
-        ring_points = [None, uniform, data[:, :2]]
+
+    fields = (truth, predict_uniform, predict_adaptive)
+    sample_points = (None, uniform, data[:, :2])
+    fig = Figure(figsize=(7.2, 2.6), layout="constrained")
+    fig.suptitle(name)
+    axes = fig.subplots(1, 3, sharex=True, sharey=True)
+    vmin, vmax = min(v.min() for v in fields), max(v.max() for v in fields)
+    for ax, title, values, points in zip(
+        axes, ("Analytic truth", "Uniform", "Adaptive"), fields, sample_points
+    ):
+        image = ax.imshow(
+            values.reshape(ref_2d, ref_2d),
+            extent=(*bounds[0], *bounds[1]),
+            origin="lower",
+            aspect="equal",
+            vmin=vmin,
+            vmax=vmax,
+        )
+        if points is not None:
+            ax.scatter(*points.T, s=1, color="white", alpha=0.38)
+        ax.set(title=title, xlabel="x")
+    axes[0].set_ylabel("y")
+    axes[0].locator_params(nbins=4)
+    fig.colorbar(image, ax=axes, label="f(x, y)", shrink=0.8)
+    show_figure(fig)
 show_scores(rows, ["Function", "N", "Uniform", "Adaptive"])
-```
-
-For the ring, compare the reconstructions on the same color scale. The dots show where each method spent its evaluations. The learner resolves the narrow ring better at this budget, but concentrating points is not always helpful: the uniform grid has lower RMSE on the paraboloid and saddle.
-
-```{code-cell} ipython3
-:tags: [hide-input]
-
-fig = Figure(figsize=(7.2, 2.6), layout="constrained")
-axes = fig.subplots(1, 3, sharex=True, sharey=True)
-vmin, vmax = min(v.min() for v in ring_fields), max(v.max() for v in ring_fields)
-for ax, title, values, points in zip(
-    axes, ("Analytic truth", "Uniform", "Adaptive"), ring_fields, ring_points
-):
-    image = ax.imshow(
-        values.reshape(ref_2d, ref_2d),
-        extent=(-1, 1, -1, 1),
-        origin="lower",
-        vmin=vmin,
-        vmax=vmax,
-    )
-    if points is not None:
-        ax.scatter(*points.T, s=1, color="white", alpha=0.38)
-    ax.set(title=title, xlabel="x", xticks=[-1, 0, 1], yticks=[-1, 0, 1])
-axes[0].set_ylabel("y")
-fig.colorbar(image, ax=axes, label="f(x, y)", shrink=0.8)
-show_figure(fig)
 ```
