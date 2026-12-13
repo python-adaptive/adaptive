@@ -509,6 +509,29 @@ learner = adaptive.Learner1D(f, (-1, 1))
 adaptive.BlockingRunner(learner, loss_goal=0.1)
 ```
 
+For a long-running script, [`AsyncRunner`][adaptive.AsyncRunner] can print progress to the terminal while the runner is active:
+
+```python
+import asyncio
+
+import adaptive
+
+
+async def main():
+    def f(x):
+        return x
+
+    learner = adaptive.Learner1D(f, (-1, 1))
+    runner = adaptive.AsyncRunner(learner, loss_goal=0.1)
+    runner.live_info_terminal(update_interval=1.0)
+    await runner.task
+
+
+asyncio.run(main())
+```
+
+Pass `overwrite_previous=False` to `live_info_terminal()` when the output should be appended as new lines rather than clearing the terminal between updates.
+
 If you use `asyncio` already in your script and want to integrate `adaptive` into it, then you can use the default [`Runner`][adaptive.Runner] as you would from a notebook.
 If you want to wait for the runner to finish, then you can simply
 
