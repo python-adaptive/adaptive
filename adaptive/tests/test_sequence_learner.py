@@ -56,3 +56,17 @@ def test_save_load_dataframe():
     learner3.load_dataframe(df_full, full_sequence=True)
     assert len(learner3.data) == 10
     assert learner3.to_dataframe(full_sequence=True).equals(df_full)
+
+
+@pytest.mark.skipif(not with_pandas, reason="pandas is not installed")
+def test_run_after_load_dataframe():
+    def double(x, offset=0):
+        return 2 * x + offset
+
+    learner = SequenceLearner(double, sequence=range(10))
+    simple(learner, npoints_goal=5)
+
+    learner2 = learner.new()
+    learner2.load_dataframe(learner.to_dataframe())
+    simple(learner2, npoints_goal=10)
+    assert learner2.result() == [2 * x for x in range(10)]
