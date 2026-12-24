@@ -267,9 +267,10 @@ class SequenceLearner(BaseLearner):
         self.tell_many(zip(indices, xs), ys)
 
         if with_default_function_args:
-            self.function = partial_function_from_dataframe(
+            self._original_function = partial_function_from_dataframe(
                 self._original_function, df, function_prefix
             )
+            self.function = _IgnoreFirstArgument(self._original_function)
 
     def _get_data(self) -> dict[int, Any]:
         return self.data
