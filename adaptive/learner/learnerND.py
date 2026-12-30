@@ -6,7 +6,6 @@ import math
 import random
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from copy import deepcopy
 from typing import Any, Literal, SupportsFloat, TypeAlias
 
 import numpy as np
@@ -1445,9 +1444,14 @@ class LearnerND(BaseLearner):
             lighting=lighting,
         )
 
-    def _get_data(self):
-        return deepcopy(self.__dict__)
+    def _get_data(self) -> dict[tuple[float, ...], Any]:
+        return self.data
 
-    def _set_data(self, state):
-        for k, v in state.items():
-            setattr(self, k, v)
+    def _set_data(self, data: Mapping[Any, Any]) -> None:
+        if "data" in data and isinstance(data["data"], Mapping):
+            # Backwards compatibility with files saved when _get_data
+            # returned deepcopy(self.__dict__).
+            data = data["data"]
+        if data:
+            xs, ys = zip(*data.items())
+            self.tell_many(xs, ys)
